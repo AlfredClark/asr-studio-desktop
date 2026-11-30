@@ -89,6 +89,10 @@ export const commands = {
 	moveDirective: (id: string, direction: MoveDirection) => typedError<null, CommandError>(__TAURI_INVOKE("move_directive", { id, direction })),
 	/**  移动指令到指定序号：拖拽排序用；越界钳制 */
 	moveDirectiveTo: (id: string, index: number) => typedError<null, CommandError>(__TAURI_INVOKE("move_directive_to", { id, index })),
+	/**  导出选中指令到 JSON 文件：返回指令数供提示 */
+	exportDirectives: (ids: string[], path: string) => typedError<number, CommandError>(__TAURI_INVOKE("export_directives", { ids, path })),
+	/**  从 JSON 文件导入指令：逐条校验，失败跳过；返回摘要供提示与选中 */
+	importDirectives: (path: string) => typedError<DirectivesImportSummary, CommandError>(__TAURI_INVOKE("import_directives", { path })),
 	/**
 	 *  回放指令的按键序列：每个事件前等待落盘间隔；调用方静默处理未命中，
 	 *  失败（未知 id / 停用 / 校验失败）走错误上报
@@ -453,6 +457,16 @@ export type DirectiveAction = {
 	key: string,
 	/**  按下或松开 */
 	direction: ActionDirection,
+};
+
+/**  指令导入摘要：成功数 + 跳过数 + 首条 id（前端据此提示并选中查看） */
+export type DirectivesImportSummary = {
+	/**  成功导入数 */
+	imported: number,
+	/**  跳过数（空名 / 空触发词 / 重复 / 动作不平衡） */
+	skipped: number,
+	/**  首条导入 id，无成功时为空 */
+	first_id: string | null,
 };
 
 /**  批量复制 / 转移的落盘统计：实际写入数 + 目标组判重跳过数（命令返回体） */

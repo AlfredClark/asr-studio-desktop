@@ -11,6 +11,7 @@ import type {
 } from "#libs/commands/types";
 import { m } from "#libs/i18n/paraglide/messages";
 import { toast } from "#libs/utils/toast";
+import { formatExportTimestamp } from "#libs/utils/format";
 
 /** 词库快照缺省值：空分组 + 空词条 + 空生效集（仅全局组生效） */
 const EMPTY_SNAPSHOT: LexiconSnapshot = {
@@ -517,23 +518,18 @@ export async function batchCreateLexiconEntries(
   return { created, skipped, ok: true };
 }
 
-/** 导出文件名建议：清洗分组名中的路径分隔符与控制字符，兜底通用名 */
-export function suggestLexiconFileName(groupName: string): string {
-  const stem = groupName
-    .replace(/[/\\:*?"<>|\p{Cc}]/gu, "_")
-    .trim()
-    .replace(/^[.]+/, "");
-  return `lexicon-${stem === "" ? "group" : stem}.json`;
+/** 导出文件名建议：英文前缀 + 导出时间戳 */
+export function suggestLexiconFileName(): string {
+  return `lexicon-${formatExportTimestamp()}.json`;
 }
 
 /** 导出分组到 JSON 文件：弹保存对话框，取消静默返回真 */
 export async function exportLexiconGroup(groupId: string): Promise<boolean> {
-  const group = lexiconState.value.groups.find((item) => item.id === groupId);
   let path: string | null;
   try {
     const { save } = await import("@tauri-apps/plugin-dialog");
     path = await save({
-      defaultPath: suggestLexiconFileName(group?.name ?? ""),
+      defaultPath: suggestLexiconFileName(),
       filters: [{ name: "JSON", extensions: ["json"] }],
     });
   } catch {

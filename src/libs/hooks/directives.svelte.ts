@@ -12,6 +12,7 @@ import {
 } from "#libs/pinyin-correction";
 import { m } from "#libs/i18n/paraglide/messages";
 import { toast } from "#libs/utils/toast";
+import { formatExportTimestamp } from "#libs/utils/format";
 
 /** 触发间隔上下界：毫秒，与后端 `INTERVAL_MS_*` 同口径，输入时钳制 */
 export const DIRECTIVE_INTERVAL_MIN = 0;
@@ -159,6 +160,63 @@ export async function setDirectivesEnabled(ids: string[], enabled: boolean): Pro
   }
   toast.success(m.directives_updated());
   return true;
+}
+
+/** 导出文件名建议：英文前缀 + 导出时间戳 */
+export function suggestDirectivesFileName(): string {
+  return `directives-${formatExportTimestamp()}.json`;
+}
+
+/** 导出选中指令到 JSON 文件：弹保存对话框，取消静默返回真 */
+export async function exportDirectives(ids: string[]): Promise<boolean> {
+  let path: string | null;
+  try {
+    const { save } = await import("@tauri-apps/plugin-dialog");
+    path = await save({
+      defaultPath: suggestDirectivesFileName(),
+      filters: [{ name: "JSON", extensions: ["json"] }],
+    });
+  } catch {
+    toast.error(m.directives_file_dialog_failed());
+    return false;
+  }
+  if (path == null) {
+    return true;
+  }
+  const result = await commands.exportDirectives(ids, path).result();
+  if (result.status === "error") {
+    toast.error(m.directives_update_failed());
+    reportCommandFailure("[directives] export directives failed", result.error);
+    return false;
+  }
+  toast.success(m.directives_export_saved({ count: result.data }));
+  return true;
+}
+
+/** 从 JSON 文件导入指令：弹打开对话框，逐条校验失败跳过；成功返回首条 id 供选中 */
+export async function importDirectives(): Promise<string | null> {
+  let selected: string | string[] | null;
+  try {
+    const { open } = await import("@tauri-apps/plugin-dialog");
+    selected = await open({ multiple: false, filters: [{ name: "JSON", extensions: ["json"] }] });
+  } catch {
+    toast.error(m.directives_file_dialog_failed());
+    return null;
+  }
+  if (typeof selected !== "string") {
+    return null;
+  }
+  const result = await commands.importDirectives(selected).result();
+  if (result.status === "error") {
+    toast.error(m.directives_import_invalid());
+    reportCommandFailure("[directives] import directives failed", result.error);
+    return null;
+  }
+  toast.success(
+    m.directives_import_done({ imported: result.data.imported, skipped: result.data.skipped }),
+  );
+  await refreshDirectives();
+  return result.data.first_id;
 }
 
 /** 批量删除：逐条落盘后统一刷新一次；有失败统一报错并返回假 */

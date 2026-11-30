@@ -32,6 +32,8 @@ const moveMock = vi.hoisted(() => vi.fn());
 const enableMock = vi.hoisted(() => vi.fn());
 const batchEnableMock = vi.hoisted(() => vi.fn());
 const batchDeleteMock = vi.hoisted(() => vi.fn());
+const exportMock = vi.hoisted(() => vi.fn());
+const importMock = vi.hoisted(() => vi.fn());
 const suggestMock = vi.hoisted(() => vi.fn());
 const toastMocks = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn(), info: vi.fn() }));
 const directiveStateMock = vi.hoisted((): { value: Directive[] } => ({ value: [] }));
@@ -66,6 +68,8 @@ vi.mock("#libs/hooks/directives.svelte", async (importOriginal) => {
     setDirectiveEnabled: enableMock,
     setDirectivesEnabled: batchEnableMock,
     deleteDirectives: batchDeleteMock,
+    exportDirectives: exportMock,
+    importDirectives: importMock,
     suggestDirectivePinyin: suggestMock,
   };
 });
@@ -92,6 +96,8 @@ beforeEach(() => {
   enableMock.mockResolvedValue(true);
   batchEnableMock.mockResolvedValue(true);
   batchDeleteMock.mockResolvedValue(true);
+  exportMock.mockResolvedValue(true);
+  importMock.mockResolvedValue(null);
   suggestMock.mockResolvedValue("fu zhi");
 });
 
@@ -260,6 +266,34 @@ describe("指令页", () => {
     await user.click(selectAll);
     expect(screen.getByText("0 selected")).not.toBeNull();
     expect(screen.queryByRole("button", { name: "Batch actions" })).toBeNull();
+  });
+
+  it("批量导出透传勾选 id 并留在调整模式", async () => {
+    const user = userEvent.setup();
+    await renderReady();
+
+    await user.click(screen.getByRole("button", { name: "Adjust list" }));
+    await user.click(screen.getByRole("checkbox", { name: "记事本" }));
+    await user.click(screen.getByRole("button", { name: "Batch actions" }));
+    await waitFor(() => {
+      expect(screen.getByText("Export selected")).not.toBeNull();
+    });
+    await user.click(screen.getByText("Export selected"));
+
+    expect(exportMock).toHaveBeenCalledWith(["d-1"]);
+    expect(screen.getByRole("button", { name: "Done" })).not.toBeNull();
+  });
+
+  it("导入成功后选中首条", async () => {
+    const user = userEvent.setup();
+    importMock.mockResolvedValueOnce("d-2");
+    await renderReady();
+
+    await user.click(screen.getByRole("button", { name: "Import directives" }));
+
+    expect(importMock).toHaveBeenCalledOnce();
+    const detail = within(screen.getByTestId("directive-detail"));
+    expect(detail.getByText("打开计算器")).not.toBeNull();
   });
 
   it("批量删除走二次确认并透传勾选 id", async () => {

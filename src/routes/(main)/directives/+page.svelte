@@ -24,6 +24,8 @@
     deleteDirective,
     deleteDirectives,
     directiveState,
+    exportDirectives,
+    importDirectives,
     moveDirective,
     refreshDirectives,
     setDirectiveEnabled,
@@ -156,6 +158,12 @@
     confirmDelete = true;
   }
 
+  /** 从 JSON 文件导入指令：成功后选中首条，便于核对 */
+  async function handleImport(): Promise<void> {
+    const id = await importDirectives();
+    if (id != null) selectedId = id;
+  }
+
   /** 上移 / 下移单步：一次只放行一个请求，落盘后由 hook 刷新列表 */
   async function handleMove(id: string, direction: "up" | "down"): Promise<void> {
     if (movingId != null) return;
@@ -235,6 +243,9 @@
                       <DropdownMenuItem onSelect={() => void handleBatchEnable(false)}>
                         {m.directives_batch_disable()}
                       </DropdownMenuItem>
+                      <DropdownMenuItem onSelect={() => void exportDirectives(checkedIds)}>
+                        {m.directives_export_selected()}
+                      </DropdownMenuItem>
                       <DropdownMenuItem variant="destructive" onSelect={openBatchDelete}>
                         {m.directives_batch_delete()}
                       </DropdownMenuItem>
@@ -246,7 +257,10 @@
                 {m.directives_done()}
               </Button>
             {:else}
-              <div class="shrink-0">
+              <div class="flex shrink-0 items-center gap-2">
+                <Button size="sm" variant="outline" onclick={() => void handleImport()}>
+                  {m.directives_import()}
+                </Button>
                 <Button size="sm" onclick={openCreate}>{m.directives_new()}</Button>
               </div>
               <Button

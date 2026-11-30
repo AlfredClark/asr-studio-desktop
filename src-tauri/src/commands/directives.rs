@@ -2,7 +2,9 @@
 
 use crate::cores::directives::{Directive, DirectiveAction};
 use crate::cores::types::CommandResult;
-use crate::features::directives::{self, DirectivePatch, NewDirective, ReplayReport};
+use crate::features::directives::{
+    self, DirectivePatch, DirectivesImportSummary, NewDirective, ReplayReport,
+};
 use crate::features::lexicon::MoveDirection;
 
 /// 列出全部指令：数组顺序即展示顺序，前端一次拿全
@@ -105,6 +107,29 @@ pub fn move_directive(
     direction: MoveDirection,
 ) -> CommandResult<()> {
     Ok(directives::move_directive(&app, &id, direction)?)
+}
+
+/// 导出选中指令到 JSON 文件：返回指令数供提示
+#[tauri::command]
+#[specta::specta]
+#[allow(clippy::needless_pass_by_value)]
+pub fn export_directives(
+    app: tauri::AppHandle,
+    ids: Vec<String>,
+    path: String,
+) -> CommandResult<u32> {
+    Ok(directives::export_directives_to_file(&app, &ids, &path)?)
+}
+
+/// 从 JSON 文件导入指令：逐条校验，失败跳过；返回摘要供提示与选中
+#[tauri::command]
+#[specta::specta]
+#[allow(clippy::needless_pass_by_value)]
+pub fn import_directives(
+    app: tauri::AppHandle,
+    path: String,
+) -> CommandResult<DirectivesImportSummary> {
+    Ok(directives::import_directives_from_file(&app, &path)?)
 }
 
 /// 移动指令到指定序号：拖拽排序用；越界钳制

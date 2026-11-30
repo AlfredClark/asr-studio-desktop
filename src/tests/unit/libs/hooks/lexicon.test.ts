@@ -385,18 +385,7 @@ describe("批量添加解析与判重", () => {
 });
 
 describe("导出文件名建议", () => {
-  it("清洗路径分隔符与控制字符", () => {
-    expect(suggestLexiconFileName("工作/分组:二")).toBe("lexicon-工作_分组_二.json");
-    expect(suggestLexiconFileName("a*b?c")).toBe("lexicon-a_b_c.json");
-  });
-
-  it("空名回落通用名", () => {
-    expect(suggestLexiconFileName("")).toBe("lexicon-group.json");
-    expect(suggestLexiconFileName("   ")).toBe("lexicon-group.json");
-    expect(suggestLexiconFileName("...")).toBe("lexicon-group.json");
-  });
-
-  it("正常名直接拼接", () => {
-    expect(suggestLexiconFileName("工作")).toBe("lexicon-工作.json");
+  it("英文前缀加时间戳", () => {
+    expect(suggestLexiconFileName()).toMatch(/^lexicon-\d{8}-\d{6}\.json$/);
   });
 });
