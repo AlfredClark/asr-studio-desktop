@@ -109,16 +109,72 @@ pub fn parse_pinyin(raw: &str) -> Vec<String> {
         .collect()
 }
 
-/// 为词面建议拼音：逐字取最常用读音并空格连接，非汉字跳过；
-/// 多音字此处只取首选，词条落盘前允许手动改
+/// 为词面建议拼音：词语优先最长匹配（多音字按词定音），无声调空格连接，非汉字跳过
 pub fn suggest_pinyin(text: &str) -> String {
-    use pinyin::ToPinyin;
-
-    text.chars()
-        .filter_map(|c| c.to_pinyin())
-        .map(|pinyin| pinyin.plain().to_owned())
+    char_readings(text)
+        .into_iter()
+        .map(|(_, syllable)| syllable)
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+/// 读音补丁：词典数据勘误或常见歧义的人工裁决，优先于整词匹配；
+/// 读音为空格连接的无声调音节，字数必须与音节数一致（有单测锁死）
+const PINYIN_WORD_PATCH: &[(&str, &str)] = &[
+    // “一行”作量词读 hang（一行诗/字）；作行列讲读 xing（一行人），后者罕见，按常用裁决
+    ("一行", "yi hang"),
+];
+
+/// 补丁最长匹配：返回匹配词的字节长度与读音
+fn match_patch(rest: &str) -> Option<(usize, &'static str)> {
+    let mut best: Option<(usize, &'static str)> = None;
+    for (word, reading) in PINYIN_WORD_PATCH {
+        if rest.starts_with(word) && best.is_none_or(|(len, _)| word.len() > len) {
+            best = Some((word.len(), reading));
+        }
+    }
+    best
+}
+
+/// 整词匹配片段转逐字读音
+fn convert_gap(gap: &str, pairs: &mut Vec<(char, String)>) {
+    if gap.is_empty() {
+        return;
+    }
+    let converted = pinyin::Converter::new(gap)
+        .without_tone()
+        .only_hans()
+        .no_punctuation()
+        .convert();
+    let tokens: Vec<String> = converted.iter().collect();
+    for (word, token) in converted.into_iter().zip(tokens) {
+        pairs.extend(split_word_reading(&word.text, &token));
+    }
+}
+
+/// 逐字读音：补丁词优先最长匹配，其余片段走整词匹配；非汉字无读音
+fn char_readings(text: &str) -> Vec<(char, String)> {
+    let mut pairs = Vec::new();
+    let mut gap = String::new();
+    let mut rest = text;
+    while !rest.is_empty() {
+        if let Some((len, reading)) = match_patch(rest) {
+            convert_gap(&gap, &mut pairs);
+            gap.clear();
+            let (head, tail) = rest.split_at(len);
+            pairs.extend(
+                head.chars()
+                    .zip(reading.split_whitespace().map(str::to_owned)),
+            );
+            rest = tail;
+        } else {
+            let c = rest.chars().next().expect("non-empty str has a first char");
+            gap.push(c);
+            rest = &rest[c.len_utf8()..];
+        }
+    }
+    convert_gap(&gap, &mut pairs);
+    pairs
 }
 
 /// 解析出的生效词条：附带所属分组在分组列表中的序号（越大越靠后，仲裁时优先）；
@@ -202,12 +258,39 @@ struct SyllableStream {
 }
 
 /// 构建音节流；无拼音字符直接跳过（对齐不断错）；纠正规则对两侧同折叠
+/// 词读音按字拆分：字数与音节数一致时逐字配对；不一致时（如儿化）回落逐字首选音
+fn split_word_reading(word: &str, token: &str) -> Vec<(char, String)> {
+    let wchars: Vec<char> = word.chars().collect();
+    let syllables: Vec<&str> = token.split_whitespace().collect();
+    if wchars.len() == syllables.len() {
+        return wchars
+            .into_iter()
+            .zip(syllables)
+            .map(|(c, s)| (c, s.to_owned()))
+            .collect();
+    }
+    let fallback = pinyin::Pinyin::chars(word).without_tone();
+    let readings: Vec<String> = fallback.iter().collect();
+    fallback
+        .into_iter()
+        .enumerate()
+        .filter_map(|(index, item)| {
+            let mut item_chars = item.text.chars();
+            match (item_chars.next(), item_chars.next()) {
+                (Some(c), None) => readings.get(index).map(|reading| (c, reading.clone())),
+                _ => None,
+            }
+        })
+        .collect()
+}
+
 fn build_syllable_stream(
     text: &str,
     chars: &[char],
     correction: &std::collections::HashSet<String>,
 ) -> Option<SyllableStream> {
-    use pinyin::ToPinyin;
+    // 逐字读音与建议同口径（补丁优先、整词定音）；按字面逐个对位，非汉字自然跳过
+    let pairs = char_readings(text);
 
     let mut char_byte_offsets: Vec<usize> = Vec::with_capacity(chars.len() + 1);
     let mut offset = 0;
@@ -218,12 +301,18 @@ fn build_syllable_stream(
     char_byte_offsets.push(text.len());
     let mut syllables: Vec<String> = Vec::new();
     let mut syllable_chars: Vec<usize> = Vec::new();
-    for (index, c) in chars.iter().enumerate() {
-        if let Some(pinyin) = c.to_pinyin() {
-            let normalized = normalize_syllable(pinyin.plain());
-            syllables.push(fold_syllable(&normalized, correction));
-            syllable_chars.push(index);
+    let mut cursor = 0;
+    for (c, syllable) in pairs {
+        while cursor < chars.len() && chars[cursor] != c {
+            cursor += 1;
         }
+        if cursor >= chars.len() {
+            break;
+        }
+        let normalized = normalize_syllable(&syllable);
+        syllables.push(fold_syllable(&normalized, correction));
+        syllable_chars.push(cursor);
+        cursor += 1;
     }
     if syllables.is_empty() {
         return None;
@@ -1444,6 +1533,44 @@ mod tests {
     fn suggest_pinyin_skips_non_han() {
         // 非汉字跳过，只出汉字读音
         assert_eq!(suggest_pinyin("你好A1"), "ni hao");
+    }
+
+    #[test]
+    fn suggest_pinyin_resolves_heteronym_by_word() {
+        // 多音字按词定音，不再逐字取首选
+        assert_eq!(suggest_pinyin("一行文字"), "yi hang wen zi");
+        assert_eq!(suggest_pinyin("银行"), "yin hang");
+        assert_eq!(suggest_pinyin("行动"), "xing dong");
+        assert_eq!(suggest_pinyin("重庆"), "chong qing");
+    }
+
+    #[test]
+    fn pinyin_patch_entries_align_chars_to_syllables() {
+        // 补丁字数必须与音节数一致，否则逐字管线会静默截断
+        for (word, reading) in PINYIN_WORD_PATCH {
+            assert_eq!(
+                word.chars().count(),
+                reading.split_whitespace().count(),
+                "patch entry {word:?} misaligned",
+            );
+        }
+    }
+
+    #[test]
+    fn char_readings_applies_patch_before_word_matching() {
+        // 补丁优先：整词匹配会把“一行”读错，补丁纠正
+        assert_eq!(
+            char_readings("大一行文字"),
+            vec![
+                ('大', "da".to_owned()),
+                ('一', "yi".to_owned()),
+                ('行', "hang".to_owned()),
+                ('文', "wen".to_owned()),
+                ('字', "zi".to_owned()),
+            ]
+        );
+        // 非汉字无读音
+        assert_eq!(char_readings("A1好"), vec![('好', "hao".to_owned())]);
     }
 
     #[test]
