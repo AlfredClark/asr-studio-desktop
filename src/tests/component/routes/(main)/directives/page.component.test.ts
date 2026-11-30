@@ -76,7 +76,13 @@ beforeEach(() => {
   vi.clearAllMocks();
   directiveStateMock.value = [
     makeDirective({ id: "d-1", name: "记事本", trigger_text: "打开记事本" }),
-    makeDirective({ id: "d-2", name: "计算器", trigger_text: "打开计算器", enabled: false }),
+    makeDirective({
+      id: "d-2",
+      name: "计算器",
+      trigger_text: "打开计算器",
+      trigger_pinyin: "da kai ji suan qi",
+      enabled: false,
+    }),
   ];
   refreshMock.mockResolvedValue(true);
   createMock.mockResolvedValue(true);
@@ -317,6 +323,94 @@ describe("指令页", () => {
     });
     return dialogScope;
   }
+
+  it("编辑模式单页展示并直接保存", async () => {
+    const user = userEvent.setup();
+    await renderReady();
+
+    const row = screen
+      .getByRole("button", { name: "记事本" })
+      .closest("div[role=listitem]") as HTMLElement;
+    await user.click(within(row).getByRole("button", { name: "Edit" }));
+    const dialog = await screen.findByRole("dialog");
+    const scope = within(dialog);
+
+    // 两块同屏：触发输入、按键录制；回顾演示块编辑模式不拼接
+    expect(scope.getByLabelText("Name")).not.toBeNull();
+    expect(scope.getByRole("button", { name: "Hold to record" })).not.toBeNull();
+    expect(scope.queryByText("Effect preview")).toBeNull();
+    expect(scope.queryByRole("button", { name: "Next" })).toBeNull();
+
+    await user.clear(scope.getByLabelText("Name"));
+    await user.type(scope.getByLabelText("Name"), "记事本改名");
+    await user.click(scope.getByRole("button", { name: "Save" }));
+
+    expect(updateMock).toHaveBeenCalledWith("d-1", expect.objectContaining({ name: "记事本改名" }));
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
+  });
+
+  it("编辑模式清空按键后保存被拦截", async () => {
+    const user = userEvent.setup();
+    await renderReady();
+
+    const row = screen
+      .getByRole("button", { name: "记事本" })
+      .closest("div[role=listitem]") as HTMLElement;
+    await user.click(within(row).getByRole("button", { name: "Edit" }));
+    const dialog = await screen.findByRole("dialog");
+    const scope = within(dialog);
+
+    await user.click(scope.getByRole("button", { name: "Clear sequence" }));
+    await user.click(scope.getByRole("button", { name: "Save" }));
+
+    await waitFor(() => {
+      const error = dialog.querySelector("span.font-normal.text-destructive");
+      expect(error?.textContent).toContain("Record at least one key event");
+    });
+    expect(updateMock).not.toHaveBeenCalled();
+  });
+
+  it("编辑模式触发文本单向联动拼音", async () => {
+    const user = userEvent.setup();
+    await renderReady();
+
+    const row = screen
+      .getByRole("button", { name: "记事本" })
+      .closest("div[role=listitem]") as HTMLElement;
+    await user.click(within(row).getByRole("button", { name: "Edit" }));
+    const dialog = await screen.findByRole("dialog");
+    const scope = within(dialog);
+    const triggerInput = scope.getByLabelText("Trigger text") as HTMLInputElement;
+    const pinyinInput = scope.getByLabelText(/Trigger pinyin/) as HTMLInputElement;
+
+    // 打开时不覆盖存量拼音
+    expect(pinyinInput.value).toBe("da kai ji shi ben");
+    expect(suggestMock).not.toHaveBeenCalled();
+
+    // 改触发文本 → 自动联动拼音
+    await user.clear(triggerInput);
+    await user.type(triggerInput, "打开计算器");
+    await waitFor(() => {
+      expect(pinyinInput.value).toBe("fu zhi");
+    });
+    expect(suggestMock).toHaveBeenCalledWith("打开计算器");
+
+    // 改拼音不反向影响触发文本，且锁定后不再联动
+    await user.clear(pinyinInput);
+    await user.type(pinyinInput, "shou dong");
+    expect(triggerInput.value).toBe("打开计算器");
+    await user.type(triggerInput, "X");
+    expect(pinyinInput.value).toBe("shou dong");
+
+    // 重新生成刷新拼音
+    await user.click(scope.getByRole("button", { name: "Regenerate" }));
+    await waitFor(() => {
+      expect(pinyinInput.value).toBe("fu zhi");
+    });
+    expect(suggestMock).toHaveBeenCalledWith("打开计算器X");
+  });
 
   it("第一步空字段下一步拦截并内联报错", async () => {
     const user = userEvent.setup();

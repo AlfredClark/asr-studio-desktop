@@ -1,5 +1,6 @@
 <script lang="ts">
-  // 指令编辑弹窗：新建与编辑双模式，`editing == null` 即新建，分三步走完。
+  // 指令编辑弹窗：新建与编辑双模式，`editing == null` 即新建；
+  // 新建分三步走完，编辑单页展开直接保存（保存前复核逻辑共用）。
   // 触发词 → 按键 → 确认：拼音自动建议照抄词条编辑器（防抖 + 手改锁定 + 重新生成）；
   // 校验全部内联（字段下错误 + 平衡计），保存前复核并跳回出错步骤。
   import { Badge } from "#components/shadcn-svelte/badge";
@@ -38,8 +39,10 @@
   /** 弹窗开关（父组件双向绑定）与编辑目标（空即新建） */
   let { open = $bindable(false), editing }: { open: boolean; editing: Directive | null } = $props();
 
-  /** 当前步骤：1 触发词 → 2 按键 → 3 确认 */
+  /** 当前步骤：新建模式 1 触发词 → 2 按键 → 3 确认；编辑模式单页展开，停用 */
   let step = $state(1);
+  /** 编辑模式：三块内容单页展开直接保存，不走分步 */
+  const isEditing = $derived(editing != null);
   /** 录制模式：按住录制默认，点按切换兼容旧行为 */
   let recordMode = $state<"hold" | "toggle">("hold");
 
@@ -65,7 +68,8 @@
       draftName = editing?.name ?? "";
       draftTrigger = editing?.trigger_text ?? "";
       draftPinyin = editing?.trigger_pinyin ?? "";
-      pinyinTouched = editing != null;
+      // 打开即未手改：新建直接联动；编辑在触发文本改动后才联动（见下述 effect）
+      pinyinTouched = false;
       draftEnabled = editing?.enabled ?? true;
       draftInterval = String(editing?.interval_ms ?? 50);
       const savedTolerance = editing?.tolerance ?? 0;
@@ -79,10 +83,15 @@
     }
   });
 
-  // 新建时输入触发文本即自动生成拼音：防抖等停顿，未手改、弹窗仍开、文本未变才回填
+  // 输入触发文本即自动生成拼音：单向联动，改拼音不反向影响触发文本；
+  // 新建直接联动，编辑仅在触发文本偏离打开时回填值后联动（打开瞬间不覆盖存量拼音）；
+  // 防抖等停顿，未手改、弹窗仍开、文本未变才回填
   $effect(() => {
     const text = draftTrigger.trim();
-    if (!open || editing != null || pinyinTouched || saving || text === "") {
+    if (!open || saving || text === "" || pinyinTouched) {
+      return;
+    }
+    if (editing != null && text === (editing.trigger_text ?? "").trim()) {
       return;
     }
     const timer = setTimeout(() => {
@@ -96,13 +105,16 @@
     return () => clearTimeout(timer);
   });
 
-  /** 按当前触发文本重新生成拼音建议 */
+  /** 按当前触发文本重新生成拼音建议：显式接管拼音，后续触发文本改动不再自动覆盖 */
   async function handleRegeneratePinyin(): Promise<void> {
     if (saving || draftTrigger.trim() === "") return;
     saving = true;
     try {
       const suggested = await suggestDirectivePinyin(draftTrigger);
-      if (suggested !== "") draftPinyin = suggested;
+      if (suggested !== "") {
+        draftPinyin = suggested;
+        pinyinTouched = true;
+      }
     } finally {
       saving = false;
     }
@@ -279,9 +291,9 @@
 <Dialog bind:open>
   <DialogContent
     aria-label={editing == null ? m.directives_new_title() : m.directives_edit_title()}
-    class={step === 1
-      ? "flex max-h-[90vh] min-h-0 flex-col sm:max-w-2xl"
-      : "flex max-h-[90vh] min-h-0 flex-col sm:max-w-5xl"}
+    class={isEditing || step !== 1
+      ? "flex max-h-[90vh] min-h-0 flex-col sm:max-w-5xl"
+      : "flex max-h-[90vh] min-h-0 flex-col sm:max-w-2xl"}
   >
     <DialogHeader class="shrink-0">
       <DialogTitle>
@@ -289,31 +301,33 @@
       </DialogTitle>
       <DialogDescription>{m.directives_editor_hint()}</DialogDescription>
     </DialogHeader>
-    <ol class="flex shrink-0 items-center gap-2 text-xs" aria-label={stepLabel}>
-      <li
-        aria-current={step === 1 ? "step" : undefined}
-        class={step === 1 ? "font-medium text-foreground" : "text-muted-foreground"}
-      >
-        1. {m.directives_step_trigger()}
-      </li>
-      <li aria-hidden="true" class="text-muted-foreground">·</li>
-      <li
-        aria-current={step === 2 ? "step" : undefined}
-        class={step === 2 ? "font-medium text-foreground" : "text-muted-foreground"}
-      >
-        2. {m.directives_step_keys()}
-      </li>
-      <li aria-hidden="true" class="text-muted-foreground">·</li>
-      <li
-        aria-current={step === 3 ? "step" : undefined}
-        class={step === 3 ? "font-medium text-foreground" : "text-muted-foreground"}
-      >
-        3. {m.directives_step_review()}
-      </li>
-    </ol>
+    {#if !isEditing}
+      <ol class="flex shrink-0 items-center gap-2 text-xs" aria-label={stepLabel}>
+        <li
+          aria-current={step === 1 ? "step" : undefined}
+          class={step === 1 ? "font-medium text-foreground" : "text-muted-foreground"}
+        >
+          1. {m.directives_step_trigger()}
+        </li>
+        <li aria-hidden="true" class="text-muted-foreground">·</li>
+        <li
+          aria-current={step === 2 ? "step" : undefined}
+          class={step === 2 ? "font-medium text-foreground" : "text-muted-foreground"}
+        >
+          2. {m.directives_step_keys()}
+        </li>
+        <li aria-hidden="true" class="text-muted-foreground">·</li>
+        <li
+          aria-current={step === 3 ? "step" : undefined}
+          class={step === 3 ? "font-medium text-foreground" : "text-muted-foreground"}
+        >
+          3. {m.directives_step_review()}
+        </li>
+      </ol>
+    {/if}
     <ScrollArea class="min-h-0 flex-1">
-      <div class="pr-1">
-        {#if step === 1}
+      <div class={isEditing ? "flex flex-col gap-6 pr-1" : "pr-1"}>
+        {#if isEditing || step === 1}
           <div class="flex flex-col gap-3">
             <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <label class="flex flex-col gap-1 text-sm">
@@ -414,7 +428,8 @@
               </div>
             </div>
           </div>
-        {:else if step === 2}
+        {/if}
+        {#if isEditing || step === 2}
           <div class="flex flex-col gap-1.5">
             <div class="flex items-center justify-between gap-2">
               <span class="min-w-0 flex-1 truncate text-sm font-medium">
@@ -496,7 +511,8 @@
               />
             </ScrollArea>
           </div>
-        {:else}
+        {/if}
+        {#if !isEditing && step === 3}
           <div class="flex flex-col gap-3">
             <dl class="grid shrink-0 grid-cols-2 gap-2 text-sm">
               <div class="flex min-w-0 gap-2">
@@ -544,19 +560,25 @@
       <Button variant="outline" onclick={() => (open = false)}>
         {m.directives_cancel()}
       </Button>
-      {#if step > 1}
-        <Button variant="outline" onclick={() => (step -= 1)}>
-          {m.directives_prev()}
-        </Button>
-      {/if}
-      {#if step < 3}
-        <Button onclick={() => void handleNext()} disabled={saving}>
-          {m.directives_next()}
-        </Button>
-      {:else}
+      {#if isEditing}
         <Button onclick={() => void handleSave()} disabled={saving}>
           {m.directives_save()}
         </Button>
+      {:else}
+        {#if step > 1}
+          <Button variant="outline" onclick={() => (step -= 1)}>
+            {m.directives_prev()}
+          </Button>
+        {/if}
+        {#if step < 3}
+          <Button onclick={() => void handleNext()} disabled={saving}>
+            {m.directives_next()}
+          </Button>
+        {:else}
+          <Button onclick={() => void handleSave()} disabled={saving}>
+            {m.directives_save()}
+          </Button>
+        {/if}
       {/if}
     </DialogFooter>
   </DialogContent>
