@@ -51,9 +51,17 @@ async function settle<T>(
   return true;
 }
 
-/** 新建分组 */
-export async function createLexiconGroup(name: string): Promise<boolean> {
-  return settle(await commands.createLexiconGroup(name).result(), () => {}, "create group");
+/** 新建分组：成功返回新建 id（调用方选中），失败返回空 */
+export async function createLexiconGroup(name: string): Promise<string | null> {
+  const result = await commands.createLexiconGroup(name).result();
+  if (result.status === "error") {
+    toast.error(m.lexicon_update_failed());
+    reportCommandFailure("[lexicon] create group failed", result.error);
+    return null;
+  }
+  await refreshLexicon();
+  toast.success(m.lexicon_updated());
+  return result.data.id;
 }
 
 /** 重命名分组；全局组由后端拒绝 */
@@ -69,6 +77,41 @@ export async function deleteLexiconGroup(id: string): Promise<boolean> {
 /** 移动分组：仅在用户分组之间换位，全局组恒置顶；触顶 / 触底原地不动 */
 export async function moveLexiconGroup(id: string, direction: "up" | "down"): Promise<boolean> {
   return settle(await commands.moveLexiconGroup(id, direction).result(), () => {}, "move group");
+}
+
+/** 批量设置分组启用状态：一次算好生效集、一次落盘刷新；全局组恒生效，调用方须排除 */
+export async function batchSetLexiconGroupsEnabled(
+  ids: string[],
+  enabled: boolean,
+): Promise<boolean> {
+  const current = lexiconState.value.active_group_ids;
+  const next = enabled
+    ? [...current, ...ids.filter((id) => !current.includes(id))]
+    : current.filter((active) => !ids.includes(active));
+  return settle(
+    await commands.setActiveLexiconGroups(next).result(),
+    () => {},
+    "batch set active groups",
+  );
+}
+
+/** 批量删除分组：逐条落盘后统一刷新一次；级联删词条，有失败统一报错并返回假 */
+export async function batchDeleteLexiconGroups(ids: string[]): Promise<boolean> {
+  let failed = 0;
+  for (const id of ids) {
+    const result = await commands.deleteLexiconGroup(id).result();
+    if (result.status === "error") {
+      failed += 1;
+      reportCommandFailure("[lexicon] batch delete group failed", result.error);
+    }
+  }
+  await refreshLexicon();
+  if (failed > 0) {
+    toast.error(m.lexicon_update_failed());
+    return false;
+  }
+  toast.success(m.lexicon_updated());
+  return true;
 }
 
 /** 设置分组启用状态：增删生效集后整包落盘；全局组恒生效，不进集合 */

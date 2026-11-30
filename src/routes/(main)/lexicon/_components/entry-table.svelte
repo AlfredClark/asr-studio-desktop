@@ -3,7 +3,18 @@
   // 选中集合、排序筛选偏好、批量在途态全在内部；新建/编辑/批量添加弹窗与删除确认框自带。
   import { SvelteSet } from "svelte/reactivity";
   import { ScrollArea } from "#components/shadcn-svelte/scroll-area";
+  import { Badge } from "#components/shadcn-svelte/badge";
   import { Button } from "#components/shadcn-svelte/button";
+  import { Checkbox } from "#components/shadcn-svelte/checkbox";
+  import {
+    DropdownMenu,
+    DropdownMenuContent,
+    DropdownMenuItem,
+    DropdownMenuSub,
+    DropdownMenuSubContent,
+    DropdownMenuSubTrigger,
+    DropdownMenuTrigger,
+  } from "#components/shadcn-svelte/dropdown-menu";
   import { Switch } from "#components/shadcn-svelte/switch";
   import {
     Select,
@@ -12,9 +23,9 @@
     SelectTrigger,
     SelectValue,
   } from "#components/shadcn-svelte/select";
-  import ChevronRightIcon from "@lucide/svelte/icons/chevron-right";
+  import PencilIcon from "@lucide/svelte/icons/pencil";
+  import TrashIcon from "@lucide/svelte/icons/trash-2";
   import MenuIcon from "@lucide/svelte/icons/menu";
-  import { DropdownMenu as DropdownMenuPrimitive } from "bits-ui";
   import ConfirmDialog from "#components/common/confirm-dialog.svelte";
   import { m } from "#libs/i18n/paraglide/messages";
   import type { LexiconEntry } from "#libs/commands/types";
@@ -240,8 +251,8 @@
     <div class="flex shrink-0 items-center gap-2">
       {#if checked.size > 0}
         {#key batchKey}
-          <DropdownMenuPrimitive.Root>
-            <DropdownMenuPrimitive.Trigger>
+          <DropdownMenu>
+            <DropdownMenuTrigger>
               {#snippet child({ props })}
                 <Button
                   variant="outline"
@@ -253,80 +264,51 @@
                   {m.lexicon_batch_actions()} ({checked.size})
                 </Button>
               {/snippet}
-            </DropdownMenuPrimitive.Trigger>
-            <DropdownMenuPrimitive.Content
-              align="end"
-              sideOffset={4}
-              class="z-50 min-w-32 overflow-hidden rounded-lg border border-border bg-popover p-1 text-sm text-popover-foreground shadow-md"
-            >
-              <DropdownMenuPrimitive.Item
-                class="flex cursor-default items-center gap-2 rounded-md px-2 py-1.5 text-sm outline-none select-none hover:bg-accent hover:text-accent-foreground focus-visible:bg-accent focus-visible:text-accent-foreground data-highlighted:bg-accent data-highlighted:text-accent-foreground data-disabled:pointer-events-none data-disabled:opacity-50"
-                onSelect={() => void handleBatchAction("delete")}
-              >
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" sideOffset={4}>
+              <DropdownMenuItem onSelect={() => void handleBatchAction("delete")}>
                 {m.lexicon_batch_delete()}
-              </DropdownMenuPrimitive.Item>
-              <DropdownMenuPrimitive.Item
-                class="flex cursor-default items-center gap-2 rounded-md px-2 py-1.5 text-sm outline-none select-none hover:bg-accent hover:text-accent-foreground focus-visible:bg-accent focus-visible:text-accent-foreground data-highlighted:bg-accent data-highlighted:text-accent-foreground data-disabled:pointer-events-none data-disabled:opacity-50"
-                onSelect={() => void handleBatchAction("enable")}
-              >
+              </DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => void handleBatchAction("enable")}>
                 {m.lexicon_batch_enable()}
-              </DropdownMenuPrimitive.Item>
-              <DropdownMenuPrimitive.Item
-                class="flex cursor-default items-center gap-2 rounded-md px-2 py-1.5 text-sm outline-none select-none hover:bg-accent hover:text-accent-foreground focus-visible:bg-accent focus-visible:text-accent-foreground data-highlighted:bg-accent data-highlighted:text-accent-foreground data-disabled:pointer-events-none data-disabled:opacity-50"
-                onSelect={() => void handleBatchAction("disable")}
-              >
+              </DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => void handleBatchAction("disable")}>
                 {m.lexicon_batch_disable()}
-              </DropdownMenuPrimitive.Item>
-              <DropdownMenuPrimitive.Sub>
-                <DropdownMenuPrimitive.SubTrigger
-                  class="flex cursor-default items-center gap-2 rounded-md px-2 py-1.5 text-sm outline-none select-none hover:bg-accent hover:text-accent-foreground focus-visible:bg-accent focus-visible:text-accent-foreground data-highlighted:bg-accent data-highlighted:text-accent-foreground data-disabled:pointer-events-none data-disabled:opacity-50"
-                  disabled={copyTargets.length === 0 || copyMoveBusy}
-                >
-                  <span>{m.lexicon_batch_copy()}</span>
-                  <ChevronRightIcon class="ml-auto size-4" />
-                </DropdownMenuPrimitive.SubTrigger>
-                <DropdownMenuPrimitive.SubContent
-                  sideOffset={8}
-                  class="z-50 min-w-32 overflow-hidden rounded-lg border border-border bg-popover p-1 text-sm text-popover-foreground shadow-md"
-                >
+              </DropdownMenuItem>
+              <DropdownMenuSub>
+                <DropdownMenuSubTrigger disabled={copyTargets.length === 0 || copyMoveBusy}>
+                  {m.lexicon_batch_copy()}
+                </DropdownMenuSubTrigger>
+                <DropdownMenuSubContent sideOffset={8}>
                   {#each copyTargets as target (target.id)}
-                    <DropdownMenuPrimitive.Item
-                      class="flex cursor-default items-center gap-2 rounded-md px-2 py-1.5 text-sm outline-none select-none hover:bg-accent hover:text-accent-foreground focus-visible:bg-accent focus-visible:text-accent-foreground data-highlighted:bg-accent data-highlighted:text-accent-foreground data-disabled:pointer-events-none data-disabled:opacity-50"
+                    <DropdownMenuItem
                       disabled={copyMoveBusy}
                       onSelect={() => void handleBatchCopy(target.id)}
                     >
                       {groupLabel(target)} ({entriesOfGroup(lexiconState.value.entries, target.id)
                         .length})
-                    </DropdownMenuPrimitive.Item>
+                    </DropdownMenuItem>
                   {/each}
-                </DropdownMenuPrimitive.SubContent>
-              </DropdownMenuPrimitive.Sub>
-              <DropdownMenuPrimitive.Sub>
-                <DropdownMenuPrimitive.SubTrigger
-                  class="flex cursor-default items-center gap-2 rounded-md px-2 py-1.5 text-sm outline-none select-none hover:bg-accent hover:text-accent-foreground focus-visible:bg-accent focus-visible:text-accent-foreground data-highlighted:bg-accent data-highlighted:text-accent-foreground data-disabled:pointer-events-none data-disabled:opacity-50"
-                  disabled={copyTargets.length === 0 || copyMoveBusy}
-                >
-                  <span>{m.lexicon_batch_move()}</span>
-                  <ChevronRightIcon class="ml-auto size-4" />
-                </DropdownMenuPrimitive.SubTrigger>
-                <DropdownMenuPrimitive.SubContent
-                  sideOffset={8}
-                  class="z-50 min-w-32 overflow-hidden rounded-lg border border-border bg-popover p-1 text-sm text-popover-foreground shadow-md"
-                >
+                </DropdownMenuSubContent>
+              </DropdownMenuSub>
+              <DropdownMenuSub>
+                <DropdownMenuSubTrigger disabled={copyTargets.length === 0 || copyMoveBusy}>
+                  {m.lexicon_batch_move()}
+                </DropdownMenuSubTrigger>
+                <DropdownMenuSubContent sideOffset={8}>
                   {#each copyTargets as target (target.id)}
-                    <DropdownMenuPrimitive.Item
-                      class="flex cursor-default items-center gap-2 rounded-md px-2 py-1.5 text-sm outline-none select-none hover:bg-accent hover:text-accent-foreground focus-visible:bg-accent focus-visible:text-accent-foreground data-highlighted:bg-accent data-highlighted:text-accent-foreground data-disabled:pointer-events-none data-disabled:opacity-50"
+                    <DropdownMenuItem
                       disabled={copyMoveBusy}
                       onSelect={() => void handleBatchMove(target.id)}
                     >
                       {groupLabel(target)} ({entriesOfGroup(lexiconState.value.entries, target.id)
                         .length})
-                    </DropdownMenuPrimitive.Item>
+                    </DropdownMenuItem>
                   {/each}
-                </DropdownMenuPrimitive.SubContent>
-              </DropdownMenuPrimitive.Sub>
-            </DropdownMenuPrimitive.Content>
-          </DropdownMenuPrimitive.Root>
+                </DropdownMenuSubContent>
+              </DropdownMenuSub>
+            </DropdownMenuContent>
+          </DropdownMenu>
         {/key}
       {/if}
       <Select
@@ -365,8 +347,8 @@
       <Button size="sm" onclick={openCreateEntry}>
         {m.lexicon_new_entry()}
       </Button>
-      <DropdownMenuPrimitive.Root>
-        <DropdownMenuPrimitive.Trigger>
+      <DropdownMenu>
+        <DropdownMenuTrigger>
           {#snippet child({ props })}
             <Button
               variant="ghost"
@@ -378,30 +360,24 @@
               <MenuIcon />
             </Button>
           {/snippet}
-        </DropdownMenuPrimitive.Trigger>
-        <DropdownMenuPrimitive.Content
-          align="end"
-          sideOffset={4}
-          class="z-50 min-w-32 overflow-hidden rounded-lg border border-border bg-popover p-1 text-sm text-popover-foreground shadow-md"
-        >
-          <DropdownMenuPrimitive.Item
-            class="flex cursor-default items-center gap-2 rounded-md px-2 py-1.5 text-sm outline-none select-none hover:bg-accent hover:text-accent-foreground focus-visible:bg-accent focus-visible:text-accent-foreground data-highlighted:bg-accent data-highlighted:text-accent-foreground data-disabled:pointer-events-none data-disabled:opacity-50"
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end" sideOffset={4}>
+          <DropdownMenuItem
             disabled={visibleEntries.length === 0}
             onSelect={() => selectAllVisible()}
           >
             {m.lexicon_select_all()}
-          </DropdownMenuPrimitive.Item>
-          <DropdownMenuPrimitive.Item
-            class="flex cursor-default items-center gap-2 rounded-md px-2 py-1.5 text-sm outline-none select-none hover:bg-accent hover:text-accent-foreground focus-visible:bg-accent focus-visible:text-accent-foreground data-highlighted:bg-accent data-highlighted:text-accent-foreground data-disabled:pointer-events-none data-disabled:opacity-50"
+          </DropdownMenuItem>
+          <DropdownMenuItem
             disabled={baseEntries.length === 0}
             onSelect={() => {
               confirmClearAll = true;
             }}
           >
             {m.lexicon_clear_all()}
-          </DropdownMenuPrimitive.Item>
-        </DropdownMenuPrimitive.Content>
-      </DropdownMenuPrimitive.Root>
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
     </div>
   </div>
   <p class="shrink-0 text-xs text-muted-foreground">{m.lexicon_rule_hint()}</p>
@@ -416,20 +392,26 @@
       <div class="flex flex-col gap-1 pr-1">
         {#each visibleEntries as entry (entry.id)}
           <div class="flex items-center gap-2 rounded-lg bg-muted/50 px-2.5 py-2">
-            <input
-              type="checkbox"
-              class="size-4 shrink-0 accent-primary"
+            <Checkbox
               checked={checked.has(entry.id)}
-              onchange={() => toggleCheck(entry.id)}
+              onCheckedChange={() => toggleCheck(entry.id)}
               aria-label={entry.text}
             />
             <p class="min-w-0 flex-1 truncate text-sm">
               <span class="font-medium">{entry.text}</span>
               <span class="text-muted-foreground"> [{entry.pinyin}]</span>
             </p>
-            <span class="shrink-0 text-xs text-muted-foreground tabular-nums">
+            <Badge
+              variant={entry.weight > 0
+                ? "default"
+                : entry.weight < 0
+                  ? "destructive"
+                  : "secondary"}
+              class="tabular-nums"
+              title={m.lexicon_entry_weight()}
+            >
               {entry.weight}
-            </span>
+            </Badge>
             <Switch
               checked={entry.enabled}
               onCheckedChange={(checked) => void updateLexiconEntry(entry.id, { enabled: checked })}
@@ -437,16 +419,16 @@
             />
             <Button
               variant="ghost"
-              size="sm"
+              size="icon-sm"
               onclick={() => openEditEntry(entry)}
               aria-label={`${entry.text} - ${m.lexicon_edit()}`}
               title={`${entry.text} - ${m.lexicon_edit()}`}
             >
-              {m.lexicon_edit()}
+              <PencilIcon />
             </Button>
             <Button
               variant="ghost"
-              size="sm"
+              size="icon-sm"
               onclick={() => {
                 deletingEntryId = entry.id;
                 confirmDeleteEntry = true;
@@ -454,7 +436,7 @@
               aria-label={`${entry.text} - ${m.lexicon_delete()}`}
               title={`${entry.text} - ${m.lexicon_delete()}`}
             >
-              {m.lexicon_delete()}
+              <TrashIcon />
             </Button>
           </div>
         {/each}

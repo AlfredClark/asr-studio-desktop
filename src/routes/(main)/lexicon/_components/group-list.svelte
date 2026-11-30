@@ -1,20 +1,29 @@
 <script lang="ts">
-  // 词库分组列表（左栏）：分组选择/计数/徽标、启用开关、行内重命名、
-  // 更多菜单（上下移/导出/删除）、底部新建与导入；删组确认框自带。
-  // 选中态由页传入（选中不存在回落逻辑在页），新建/重命名等草稿全在内部。
+  // 词库分组列表（左栏）：分组选择/计数/徽标、启用开关、重命名弹窗、
+  // 更多菜单（导出/删除）、底部新建与导入、上移/下移与批量走调整模式；删组确认框自带。
+  // 选中态由页传入（选中不存在回落逻辑在页），弹窗开关全在内部。
   import { ScrollArea } from "#components/shadcn-svelte/scroll-area";
   import { Badge } from "#components/shadcn-svelte/badge";
   import { Button } from "#components/shadcn-svelte/button";
-  import { Input } from "#components/shadcn-svelte/input";
+  import { Checkbox } from "#components/shadcn-svelte/checkbox";
+  import {
+    DropdownMenu,
+    DropdownMenuContent,
+    DropdownMenuItem,
+    DropdownMenuTrigger,
+  } from "#components/shadcn-svelte/dropdown-menu";
   import { Switch } from "#components/shadcn-svelte/switch";
-  import PencilIcon from "@lucide/svelte/icons/pencil";
+  import ChevronDownIcon from "@lucide/svelte/icons/chevron-down";
+  import ChevronUpIcon from "@lucide/svelte/icons/chevron-up";
   import EllipsisIcon from "@lucide/svelte/icons/ellipsis";
-  import { DropdownMenu as DropdownMenuPrimitive } from "bits-ui";
   import ConfirmDialog from "#components/common/confirm-dialog.svelte";
+  import GroupEditorDialog from "./group-editor-dialog.svelte";
+  import type { LexiconGroup } from "#libs/commands/types";
   import { m } from "#libs/i18n/paraglide/messages";
   import { cn } from "#libs/utils/shadcn-svelte";
   import {
-    createLexiconGroup,
+    batchDeleteLexiconGroups,
+    batchSetLexiconGroupsEnabled,
     deleteLexiconGroup,
     entriesOfGroup,
     exportLexiconGroup,
@@ -22,7 +31,6 @@
     importLexiconGroup,
     lexiconState,
     moveLexiconGroup,
-    renameLexiconGroup,
     setLexiconGroupEnabled,
   } from "#libs/hooks/lexicon.svelte";
 
@@ -38,207 +46,293 @@
     return activeIds.includes(id);
   }
 
-  /** 新建分组输入 */
-  let newGroupName = $state("");
-  /** 新建分组在途中禁用，避免重复提交 */
-  let creatingGroup = $state(false);
+  /** 编辑弹窗开关与目标：`editing == null` 即新建 */
+  let editorOpen = $state(false);
+  let editing = $state<LexiconGroup | null>(null);
 
-  /** 重命名中的分组 id 与草稿 */
-  let renamingId = $state<string | null>(null);
-  let renameDraft = $state("");
-
-  /** 待确认删除的分组 id */
-  let deletingGroupId = $state<string | null>(null);
-  /** 删除确认弹窗开关 */
+  /** 删除确认弹窗开关与待删 id 列表：单删为单个元素，批量为勾选快照 */
   let confirmDeleteGroup = $state(false);
+  let deletingGroupIds = $state<string[]>([]);
+
+  /** 调整模式：行首复选框 + 上移/下移，隐藏开关/重命名/更多 */
+  let adjusting = $state(false);
+
+  /** 调整模式下的勾选 id：全局组不可勾选，只放会话内存 */
+  let checkedIds = $state<string[]>([]);
+
+  /** 批量操作进行中：期间禁用批量菜单，避免并发请求 */
+  let batching = $state(false);
+
+  /** 可勾选分组：排除恒置顶的全局组；全选/计数口径 */
+  const checkableGroups = $derived(lexiconState.value.groups.filter((group) => !group.is_global));
+
+  /** 全选态：工具行复选框的三态来源 */
+  const allChecked = $derived(
+    checkableGroups.length > 0 && checkedIds.length === checkableGroups.length,
+  );
+
+  /** 半选态：有勾选但未全选，且批量按钮的显隐依据 */
+  const someChecked = $derived(checkedIds.length > 0);
+
+  // 勾选兜底：剔除已不存在的 id（删除 / 刷新后）
+  $effect(() => {
+    const ids = new Set(checkableGroups.map((group) => group.id));
+    const pruned = checkedIds.filter((id) => ids.has(id));
+    if (pruned.length !== checkedIds.length) checkedIds = pruned;
+  });
+
+  /** 进入调整模式：清空勾选并关闭编辑弹窗 */
+  function enterAdjust(): void {
+    editorOpen = false;
+    editing = null;
+    checkedIds = [];
+    adjusting = true;
+  }
+
+  /** 退出调整模式：清空勾选 */
+  function exitAdjust(): void {
+    adjusting = false;
+    checkedIds = [];
+  }
+
+  /** 全选切换：半选态点击变为全选 */
+  function toggleAll(): void {
+    checkedIds = allChecked ? [] : checkableGroups.map((group) => group.id);
+  }
+
+  /** 单行勾选切换 */
+  function toggleCheck(id: string): void {
+    checkedIds = checkedIds.includes(id)
+      ? checkedIds.filter((checked) => checked !== id)
+      : [...checkedIds, id];
+  }
+
+  /** 批量启用 / 禁用选中：一次写生效集，完成后留在调整模式 */
+  async function handleBatchEnable(enabled: boolean): Promise<void> {
+    if (batching || checkedIds.length === 0) return;
+    batching = true;
+    try {
+      await batchSetLexiconGroupsEnabled(checkedIds, enabled);
+    } finally {
+      batching = false;
+    }
+  }
+
+  /** 批量删除：快照勾选后走二次确认 */
+  function openBatchDelete(): void {
+    if (checkedIds.length === 0) return;
+    deletingGroupIds = [...checkedIds];
+    confirmDeleteGroup = true;
+  }
+
+  /** 打开新建弹窗 */
+  function openCreate(): void {
+    editing = null;
+    editorOpen = true;
+  }
+
+  /** 打开重命名弹窗：回填当前分组 */
+  function openRename(group: LexiconGroup): void {
+    editing = group;
+    editorOpen = true;
+  }
 
   /** 导入分组：成功后切到新分组查看 */
   async function handleImportGroup(): Promise<void> {
     const summary = await importLexiconGroup();
     if (summary != null) onSelect(summary.id);
   }
-
-  /** 新建分组：空名直接忽略 */
-  async function handleCreateGroup(): Promise<void> {
-    if (newGroupName.trim() === "" || creatingGroup) return;
-    creatingGroup = true;
-    try {
-      if (await createLexiconGroup(newGroupName)) newGroupName = "";
-    } finally {
-      creatingGroup = false;
-    }
-  }
-
-  /** 开始重命名：草稿回填存量名（全局组无入口） */
-  function startRename(id: string, name: string): void {
-    renamingId = id;
-    renameDraft = name;
-  }
-
-  /** 提交重命名：空名直接忽略 */
-  async function handleRenameGroup(id: string): Promise<void> {
-    if (renameDraft.trim() === "") return;
-    if (await renameLexiconGroup(id, renameDraft)) renamingId = null;
-  }
 </script>
 
 <div class="flex h-full flex-col gap-2 p-4">
-  <h2 class="shrink-0 text-sm font-medium">{m.lexicon_groups_title()}</h2>
+  <div class="flex shrink-0 items-baseline justify-between gap-2">
+    <h2 class="text-sm font-medium">{m.lexicon_groups_title()}</h2>
+    <span class="text-xs text-muted-foreground tabular-nums">
+      {m.lexicon_groups_count({ count: lexiconState.value.groups.length })}
+    </span>
+  </div>
   <p class="shrink-0 text-xs text-muted-foreground">{m.lexicon_global_hint()}</p>
+  <div class="flex shrink-0 items-center justify-between gap-2">
+    {#if adjusting}
+      <div class="flex min-w-0 items-center gap-2">
+        <Checkbox
+          checked={allChecked}
+          indeterminate={someChecked && !allChecked}
+          onCheckedChange={toggleAll}
+          disabled={checkableGroups.length === 0}
+          aria-label={m.lexicon_groups_select_all()}
+        />
+        <span class="text-xs text-muted-foreground tabular-nums">
+          {m.lexicon_groups_selected_count({ count: checkedIds.length })}
+        </span>
+        {#if someChecked}
+          <DropdownMenu>
+            <DropdownMenuTrigger>
+              {#snippet child({ props })}
+                <Button size="sm" variant="outline" disabled={batching} {...props}>
+                  {m.lexicon_batch_actions()}
+                  <ChevronDownIcon />
+                </Button>
+              {/snippet}
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="start">
+              <DropdownMenuItem onSelect={() => void handleBatchEnable(true)}>
+                {m.lexicon_batch_enable()}
+              </DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => void handleBatchEnable(false)}>
+                {m.lexicon_batch_disable()}
+              </DropdownMenuItem>
+              <DropdownMenuItem variant="destructive" onSelect={openBatchDelete}>
+                {m.lexicon_batch_delete()}
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        {/if}
+      </div>
+      <Button size="sm" variant="outline" onclick={exitAdjust}>
+        {m.lexicon_groups_done()}
+      </Button>
+    {:else}
+      <div class="flex shrink-0 items-center gap-2">
+        <Button size="sm" variant="outline" onclick={() => void handleImportGroup()}>
+          {m.lexicon_import_group()}
+        </Button>
+        <Button size="sm" onclick={openCreate}>
+          {m.lexicon_new_group()}
+        </Button>
+      </div>
+      <Button
+        size="sm"
+        variant="outline"
+        onclick={enterAdjust}
+        disabled={checkableGroups.length === 0}
+      >
+        {m.lexicon_groups_adjust()}
+      </Button>
+    {/if}
+  </div>
   <ScrollArea class="min-h-0 flex-1">
     <div class="flex flex-col gap-1 pr-1">
       {#each lexiconState.value.groups as group, groupIndex (group.id)}
         {@const selected = group.id === selectedId}
         {@const count = entriesOfGroup(lexiconState.value.entries, group.id).length}
         <div class="rounded-lg px-1 py-1">
-          {#if renamingId === group.id}
-            <div class="flex items-center gap-2">
-              <Input
-                value={renameDraft}
-                oninput={(event) => (renameDraft = event.currentTarget.value)}
-                onkeydown={(event) => {
-                  if (event.key === "Enter") void handleRenameGroup(group.id);
-                  else if (event.key === "Escape") renamingId = null;
-                }}
-                aria-label={m.lexicon_group_name()}
+          <div class="flex items-center gap-1">
+            {#if adjusting}
+              <Checkbox
+                checked={checkedIds.includes(group.id)}
+                onCheckedChange={() => toggleCheck(group.id)}
+                disabled={group.is_global}
+                aria-label={groupLabel(group)}
               />
-              <Button
-                size="sm"
-                onclick={() => void handleRenameGroup(group.id)}
-                disabled={renameDraft.trim() === ""}
-              >
-                {m.lexicon_save()}
-              </Button>
-              <Button variant="ghost" size="sm" onclick={() => (renamingId = null)}>
-                {m.lexicon_cancel()}
-              </Button>
-            </div>
-          {:else}
-            <div class="flex items-center gap-1">
-              <Button
-                variant={selected ? "secondary" : "ghost"}
-                class={cn(
-                  "min-w-0 flex-1 justify-start gap-2 px-2 font-normal",
-                  selected && "font-medium",
-                )}
-                onclick={() => onSelect(group.id)}
-                aria-current={selected ? "true" : undefined}
-              >
-                <span class="min-w-0 flex-1 truncate text-left text-sm">
-                  {groupLabel(group)}
-                  <span class="text-muted-foreground tabular-nums"> ({count})</span>
-                </span>
-                {#if group.is_global}
-                  <Badge>{m.lexicon_always_on()}</Badge>
-                {/if}
-              </Button>
-              {#if !group.is_global}
-                <Switch
-                  checked={isActive(group.id)}
-                  onCheckedChange={() => void setLexiconGroupEnabled(group.id, !isActive(group.id))}
-                  aria-label={`${groupLabel(group)} - ${isActive(group.id) ? m.lexicon_disable() : m.lexicon_enable()}`}
-                />
-                <Button
-                  variant="ghost"
-                  size="icon-sm"
-                  onclick={() => startRename(group.id, group.name)}
-                  aria-label={m.lexicon_rename_group()}
-                  title={m.lexicon_rename_group()}
-                >
-                  <PencilIcon />
-                </Button>
-                <DropdownMenuPrimitive.Root>
-                  <DropdownMenuPrimitive.Trigger>
-                    {#snippet child({ props })}
-                      <Button
-                        variant="ghost"
-                        size="icon-sm"
-                        {...props}
-                        aria-label={m.lexicon_more_actions()}
-                        title={m.lexicon_more_actions()}
-                      >
-                        <EllipsisIcon />
-                      </Button>
-                    {/snippet}
-                  </DropdownMenuPrimitive.Trigger>
-                  <DropdownMenuPrimitive.Content
-                    align="end"
-                    sideOffset={4}
-                    class="z-50 min-w-32 overflow-hidden rounded-lg border border-border bg-popover p-1 text-sm text-popover-foreground shadow-md"
-                  >
-                    <DropdownMenuPrimitive.Item
-                      class="flex cursor-default items-center gap-2 rounded-md px-2 py-1.5 text-sm outline-none select-none hover:bg-accent hover:text-accent-foreground focus-visible:bg-accent focus-visible:text-accent-foreground data-highlighted:bg-accent data-highlighted:text-accent-foreground data-disabled:pointer-events-none data-disabled:opacity-50"
-                      disabled={groupIndex <= 1}
-                      onSelect={() => void moveLexiconGroup(group.id, "up")}
-                    >
-                      {m.lexicon_move_up()}
-                    </DropdownMenuPrimitive.Item>
-                    <DropdownMenuPrimitive.Item
-                      class="flex cursor-default items-center gap-2 rounded-md px-2 py-1.5 text-sm outline-none select-none hover:bg-accent hover:text-accent-foreground focus-visible:bg-accent focus-visible:text-accent-foreground data-highlighted:bg-accent data-highlighted:text-accent-foreground data-disabled:pointer-events-none data-disabled:opacity-50"
-                      disabled={groupIndex === lexiconState.value.groups.length - 1}
-                      onSelect={() => void moveLexiconGroup(group.id, "down")}
-                    >
-                      {m.lexicon_move_down()}
-                    </DropdownMenuPrimitive.Item>
-                    <DropdownMenuPrimitive.Item
-                      class="flex cursor-default items-center gap-2 rounded-md px-2 py-1.5 text-sm outline-none select-none hover:bg-accent hover:text-accent-foreground focus-visible:bg-accent focus-visible:bg-accent-foreground data-highlighted:bg-accent data-highlighted:text-accent-foreground data-disabled:pointer-events-none data-disabled:opacity-50"
-                      onSelect={() => void exportLexiconGroup(group.id)}
-                    >
-                      {m.lexicon_export_group()}
-                    </DropdownMenuPrimitive.Item>
-                    <DropdownMenuPrimitive.Item
-                      class="flex cursor-default items-center gap-2 rounded-md px-2 py-1.5 text-sm outline-none select-none hover:bg-accent hover:text-accent-foreground focus-visible:bg-accent focus-visible:bg-accent-foreground data-highlighted:bg-accent data-highlighted:text-accent-foreground data-disabled:pointer-events-none data-disabled:opacity-50"
-                      onSelect={() => {
-                        deletingGroupId = group.id;
-                        confirmDeleteGroup = true;
-                      }}
-                    >
-                      {m.lexicon_delete_group()}
-                    </DropdownMenuPrimitive.Item>
-                  </DropdownMenuPrimitive.Content>
-                </DropdownMenuPrimitive.Root>
+            {/if}
+            <Button
+              variant={selected ? "secondary" : "ghost"}
+              class={cn(
+                "min-w-0 flex-1 justify-start gap-2 px-2 font-normal",
+                selected && "font-medium",
+              )}
+              onclick={() => onSelect(group.id)}
+              aria-current={selected ? "true" : undefined}
+            >
+              <span class="min-w-0 flex-1 truncate text-left text-sm">
+                {groupLabel(group)}
+                <span class="text-muted-foreground tabular-nums"> ({count})</span>
+              </span>
+              {#if group.is_global}
+                <Badge>{m.lexicon_always_on()}</Badge>
               {/if}
-            </div>
-          {/if}
+            </Button>
+            {#if adjusting}
+              {#if !group.is_global}
+                <div class="flex shrink-0 items-center gap-0.5">
+                  <Button
+                    variant="ghost"
+                    size="icon-xs"
+                    disabled={groupIndex <= 1}
+                    onclick={() => void moveLexiconGroup(group.id, "up")}
+                    aria-label={m.lexicon_move_up()}
+                    title={m.lexicon_move_up()}
+                  >
+                    <ChevronUpIcon />
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="icon-xs"
+                    disabled={groupIndex === lexiconState.value.groups.length - 1}
+                    onclick={() => void moveLexiconGroup(group.id, "down")}
+                    aria-label={m.lexicon_move_down()}
+                    title={m.lexicon_move_down()}
+                  >
+                    <ChevronDownIcon />
+                  </Button>
+                </div>
+              {/if}
+            {:else if !group.is_global}
+              <Switch
+                checked={isActive(group.id)}
+                onCheckedChange={() => void setLexiconGroupEnabled(group.id, !isActive(group.id))}
+                aria-label={`${groupLabel(group)} - ${isActive(group.id) ? m.lexicon_disable() : m.lexicon_enable()}`}
+              />
+              <DropdownMenu>
+                <DropdownMenuTrigger>
+                  {#snippet child({ props })}
+                    <Button
+                      variant="ghost"
+                      size="icon-sm"
+                      {...props}
+                      aria-label={m.lexicon_more_actions()}
+                      title={m.lexicon_more_actions()}
+                    >
+                      <EllipsisIcon />
+                    </Button>
+                  {/snippet}
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end">
+                  <DropdownMenuItem onSelect={() => openRename(group)}>
+                    {m.lexicon_rename_group()}
+                  </DropdownMenuItem>
+                  <DropdownMenuItem onSelect={() => void exportLexiconGroup(group.id)}>
+                    {m.lexicon_export_group()}
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
+                    variant="destructive"
+                    onSelect={() => {
+                      deletingGroupIds = [group.id];
+                      confirmDeleteGroup = true;
+                    }}
+                  >
+                    {m.lexicon_delete_group()}
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
+            {/if}
+          </div>
         </div>
       {/each}
     </div>
   </ScrollArea>
-  <form
-    class="flex shrink-0 items-center gap-2"
-    onsubmit={(event) => {
-      event.preventDefault();
-      void handleCreateGroup();
-    }}
-  >
-    <Button type="button" variant="outline" size="sm" onclick={() => void handleImportGroup()}>
-      {m.lexicon_import_group()}
-    </Button>
-    <Input
-      value={newGroupName}
-      oninput={(event) => (newGroupName = event.currentTarget.value)}
-      aria-label={m.lexicon_group_name()}
-      placeholder={m.lexicon_group_name()}
-    />
-    <Button type="submit" size="sm" disabled={newGroupName.trim() === "" || creatingGroup}>
-      {m.lexicon_new_group()}
-    </Button>
-  </form>
 </div>
+
+<GroupEditorDialog bind:open={editorOpen} {editing} onCreated={(id) => onSelect(id)} />
 
 <ConfirmDialog
   bind:open={confirmDeleteGroup}
-  title={m.lexicon_delete_group_confirm_title()}
-  description={m.lexicon_delete_group_confirm_description()}
+  title={deletingGroupIds.length > 1
+    ? m.lexicon_delete_groups_confirm_title({ count: deletingGroupIds.length })
+    : m.lexicon_delete_group_confirm_title()}
+  description={deletingGroupIds.length > 1
+    ? m.lexicon_delete_groups_confirm_description({ count: deletingGroupIds.length })
+    : m.lexicon_delete_group_confirm_description()}
   cancelLabel={m.lexicon_cancel()}
   confirmLabel={m.lexicon_delete()}
   variant="destructive"
   onConfirm={() => {
-    const id = deletingGroupId;
-    deletingGroupId = null;
-    if (id != null) {
-      if (selectedId === id) onSelect(null);
-      void deleteLexiconGroup(id);
-    }
+    const ids = deletingGroupIds;
+    deletingGroupIds = [];
+    if (ids.length === 0) return;
+    if (ids.includes(selectedId)) onSelect(null);
+    if (ids.length === 1) void deleteLexiconGroup(ids[0]);
+    else void batchDeleteLexiconGroups(ids);
   }}
 />
