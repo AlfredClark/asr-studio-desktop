@@ -163,6 +163,13 @@ afterEach(() => {
   document.body.removeAttribute("style");
 });
 
+/** 等下拉菜单完全关闭：bits-ui 菜单打开时锁 body 的 pointer-events，退出动画结束才释放 */
+async function waitForMenuClose(): Promise<void> {
+  await waitFor(() => {
+    expect(document.body.style.pointerEvents).not.toBe("none");
+  });
+}
+
 describe("服务页", () => {
   it("挂载即刷新并渲染统计、记录与状态徽标", async () => {
     render(Page);
@@ -299,6 +306,7 @@ describe("服务页", () => {
     expect(screen.queryByText(`${longText}[da kai]`)).toBeNull();
     expect(screen.queryByText("[Missed]")).toBeNull();
     expect(localStorage.getItem("app.service-history-filter")).toBe("voice");
+    await waitForMenuClose();
 
     // 切到指令：文本记录隐藏，未命中标记随行显示
     await user.click(screen.getByRole("combobox", { name: m.service_history_filter_label() }));
