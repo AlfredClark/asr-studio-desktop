@@ -328,7 +328,7 @@ describe("词库页", () => {
     const row = screen.getByText("成长").closest("div.rounded-lg") as HTMLElement;
     await user.click(within(row).getByRole("switch"));
 
-    expect(updateEntryMock).toHaveBeenCalledWith("w-w2", { enabled: false });
+    expect(updateEntryMock).toHaveBeenCalledWith("w-w2", { enabled: false }, "Entry disabled");
   });
 
   it("删除词条走二次确认", async () => {

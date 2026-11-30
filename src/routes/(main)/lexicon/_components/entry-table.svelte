@@ -414,7 +414,12 @@
             </Badge>
             <Switch
               checked={entry.enabled}
-              onCheckedChange={(checked) => void updateLexiconEntry(entry.id, { enabled: checked })}
+              onCheckedChange={(checked) =>
+                void updateLexiconEntry(
+                  entry.id,
+                  { enabled: checked },
+                  checked ? m.lexicon_entry_enable_done() : m.lexicon_entry_disable_done(),
+                )}
               aria-label={`${entry.text} - ${m.lexicon_entry_enabled()}`}
             />
             <Button

@@ -42,13 +42,14 @@ async function settle(
   result: { status: "ok"; data: unknown } | { status: "error"; error: unknown },
   scope: string,
   notify = true,
+  successMessage: string = m.directives_updated(),
 ): Promise<boolean> {
   if (result.status === "error") {
     toast.error(m.directives_update_failed());
     reportCommandFailure(`[directives] ${scope} failed`, result.error);
     return false;
   }
-  if (notify) toast.success(m.directives_updated());
+  if (notify) toast.success(successMessage);
   await refreshDirectives();
   return true;
 }
@@ -86,6 +87,8 @@ export async function createDirective(input: NewDirective): Promise<boolean> {
       )
       .result(),
     "create directive",
+    true,
+    m.directives_create_done(),
   );
 }
 
@@ -107,8 +110,12 @@ export interface DirectivePatch {
   actions?: DirectiveAction[];
 }
 
-/** 更新指令 */
-export async function updateDirective(id: string, patch: DirectivePatch): Promise<boolean> {
+/** 更新指令：成功文案缺省为通用更新，调用方可按场景覆盖 */
+export async function updateDirective(
+  id: string,
+  patch: DirectivePatch,
+  successMessage: string = m.directives_updated(),
+): Promise<boolean> {
   return settle(
     await commands
       .updateDirective(
@@ -123,12 +130,19 @@ export async function updateDirective(id: string, patch: DirectivePatch): Promis
       )
       .result(),
     "update directive",
+    true,
+    successMessage,
   );
 }
 
 /** 删除指令 */
 export async function deleteDirective(id: string): Promise<boolean> {
-  return settle(await commands.deleteDirective(id).result(), "delete directive");
+  return settle(
+    await commands.deleteDirective(id).result(),
+    "delete directive",
+    true,
+    m.directives_delete_done(),
+  );
 }
 
 /** 移动指令：列表内换位；触顶 / 触底原地不动；成功不弹 toast，避免连续排序刷屏 */
@@ -138,7 +152,11 @@ export async function moveDirective(id: string, direction: "up" | "down"): Promi
 
 /** 设置指令启用状态 */
 export async function setDirectiveEnabled(id: string, enabled: boolean): Promise<boolean> {
-  return updateDirective(id, { enabled });
+  return updateDirective(
+    id,
+    { enabled },
+    enabled ? m.directives_enable_done() : m.directives_disable_done(),
+  );
 }
 
 /** 批量设置启用状态：逐条落盘后统一刷新一次；有失败统一报错并返回假 */
@@ -158,7 +176,7 @@ export async function setDirectivesEnabled(ids: string[], enabled: boolean): Pro
     toast.error(m.directives_update_failed());
     return false;
   }
-  toast.success(m.directives_updated());
+  toast.success(enabled ? m.directives_enable_done() : m.directives_disable_done());
   return true;
 }
 
@@ -234,7 +252,7 @@ export async function deleteDirectives(ids: string[]): Promise<boolean> {
     toast.error(m.directives_update_failed());
     return false;
   }
-  toast.success(m.directives_updated());
+  toast.success(m.directives_delete_done());
   return true;
 }
 

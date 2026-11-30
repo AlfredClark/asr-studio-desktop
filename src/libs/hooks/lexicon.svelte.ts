@@ -40,6 +40,7 @@ async function settle<T>(
   result: { status: "ok"; data: T } | { status: "error"; error: unknown },
   onOk: (data: T) => void,
   scope: string,
+  successMessage: string = m.lexicon_updated(),
 ): Promise<boolean> {
   if (result.status === "error") {
     toast.error(m.lexicon_update_failed());
@@ -47,7 +48,7 @@ async function settle<T>(
     return false;
   }
   onOk(result.data);
-  toast.success(m.lexicon_updated());
+  toast.success(successMessage);
   await refreshLexicon();
   return true;
 }
@@ -61,7 +62,7 @@ export async function createLexiconGroup(name: string): Promise<string | null> {
     return null;
   }
   await refreshLexicon();
-  toast.success(m.lexicon_updated());
+  toast.success(m.lexicon_group_create_done());
   return result.data.id;
 }
 
@@ -72,7 +73,12 @@ export async function renameLexiconGroup(id: string, name: string): Promise<bool
 
 /** 删除分组；级联删词条，删的是生效分组则将其移出生效集 */
 export async function deleteLexiconGroup(id: string): Promise<boolean> {
-  return settle(await commands.deleteLexiconGroup(id).result(), () => {}, "delete group");
+  return settle(
+    await commands.deleteLexiconGroup(id).result(),
+    () => {},
+    "delete group",
+    m.lexicon_group_delete_done(),
+  );
 }
 
 /** 移动分组：仅在用户分组之间换位，全局组恒置顶；触顶 / 触底原地不动 */
@@ -93,6 +99,7 @@ export async function batchSetLexiconGroupsEnabled(
     await commands.setActiveLexiconGroups(next).result(),
     () => {},
     "batch set active groups",
+    enabled ? m.lexicon_group_enable_done() : m.lexicon_group_disable_done(),
   );
 }
 
@@ -111,7 +118,7 @@ export async function batchDeleteLexiconGroups(ids: string[]): Promise<boolean> 
     toast.error(m.lexicon_update_failed());
     return false;
   }
-  toast.success(m.lexicon_updated());
+  toast.success(m.lexicon_group_delete_done());
   return true;
 }
 
@@ -125,6 +132,7 @@ export async function setLexiconGroupEnabled(id: string, enabled: boolean): Prom
     await commands.setActiveLexiconGroups(next).result(),
     () => {},
     "set active groups",
+    enabled ? m.lexicon_group_enable_done() : m.lexicon_group_disable_done(),
   );
 }
 
@@ -156,6 +164,7 @@ export async function createLexiconEntry(input: NewLexiconEntry): Promise<boolea
       .result(),
     () => {},
     "create entry",
+    m.lexicon_entry_create_done(),
   );
 }
 
@@ -173,8 +182,12 @@ export interface LexiconEntryPatch {
   enabled?: boolean;
 }
 
-/** 更新词条 */
-export async function updateLexiconEntry(id: string, patch: LexiconEntryPatch): Promise<boolean> {
+/** 更新词条：成功文案缺省为通用更新，调用方可按场景覆盖 */
+export async function updateLexiconEntry(
+  id: string,
+  patch: LexiconEntryPatch,
+  successMessage: string = m.lexicon_updated(),
+): Promise<boolean> {
   return settle(
     await commands
       .updateLexiconEntry(
@@ -188,12 +201,18 @@ export async function updateLexiconEntry(id: string, patch: LexiconEntryPatch): 
       .result(),
     () => {},
     "update entry",
+    successMessage,
   );
 }
 
 /** 删除词条 */
 export async function deleteLexiconEntry(id: string): Promise<boolean> {
-  return settle(await commands.deleteLexiconEntry(id).result(), () => {}, "delete entry");
+  return settle(
+    await commands.deleteLexiconEntry(id).result(),
+    () => {},
+    "delete entry",
+    m.lexicon_entry_delete_done(),
+  );
 }
 
 /** 批量删除词条：单事务全有或全无，一次刷新、一次提示 */
@@ -205,7 +224,7 @@ export async function batchDeleteLexiconEntries(ids: string[]): Promise<boolean>
     return false;
   }
   await refreshLexicon();
-  toast.success(m.lexicon_updated());
+  toast.success(m.lexicon_entry_delete_done());
   return true;
 }
 
@@ -221,7 +240,7 @@ export async function batchSetLexiconEntriesEnabled(
     return false;
   }
   await refreshLexicon();
-  toast.success(m.lexicon_updated());
+  toast.success(enabled ? m.lexicon_entry_enable_done() : m.lexicon_entry_disable_done());
   return true;
 }
 
