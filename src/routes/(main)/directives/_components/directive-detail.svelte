@@ -8,7 +8,16 @@
   import { m } from "#libs/i18n/paraglide/messages";
   import DirectiveDemo from "./directive-demo.svelte";
 
-  let { directive, onEdit }: { directive: Directive | null; onEdit: () => void } = $props();
+  let {
+    directive,
+    onEdit,
+    editable = true,
+  }: {
+    directive: Directive | null;
+    onEdit: () => void;
+    /** 是否允许编辑：调整模式下禁用，避免中途改结构 */
+    editable?: boolean;
+  } = $props();
 </script>
 
 {#if directive == null}
@@ -23,7 +32,9 @@
         <Badge variant={directive.enabled ? "default" : "secondary"}>
           {directive.enabled ? m.directives_enabled() : m.directives_disabled()}
         </Badge>
-        <Button variant="outline" size="sm" onclick={onEdit}>{m.directives_edit()}</Button>
+        <Button variant="outline" size="sm" onclick={onEdit} disabled={!editable}>
+          {m.directives_edit()}
+        </Button>
       </div>
     </div>
     <dl class="flex shrink-0 flex-col gap-2 text-sm">

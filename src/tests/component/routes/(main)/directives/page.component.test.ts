@@ -30,6 +30,8 @@ const updateMock = vi.hoisted(() => vi.fn());
 const deleteMock = vi.hoisted(() => vi.fn());
 const moveMock = vi.hoisted(() => vi.fn());
 const enableMock = vi.hoisted(() => vi.fn());
+const batchEnableMock = vi.hoisted(() => vi.fn());
+const batchDeleteMock = vi.hoisted(() => vi.fn());
 const suggestMock = vi.hoisted(() => vi.fn());
 const toastMocks = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn(), info: vi.fn() }));
 const directiveStateMock = vi.hoisted((): { value: Directive[] } => ({ value: [] }));
@@ -62,6 +64,8 @@ vi.mock("#libs/hooks/directives.svelte", async (importOriginal) => {
     deleteDirective: deleteMock,
     moveDirective: moveMock,
     setDirectiveEnabled: enableMock,
+    setDirectivesEnabled: batchEnableMock,
+    deleteDirectives: batchDeleteMock,
     suggestDirectivePinyin: suggestMock,
   };
 });
@@ -80,6 +84,8 @@ beforeEach(() => {
   deleteMock.mockResolvedValue(true);
   moveMock.mockResolvedValue(true);
   enableMock.mockResolvedValue(true);
+  batchEnableMock.mockResolvedValue(true);
+  batchDeleteMock.mockResolvedValue(true);
   suggestMock.mockResolvedValue("fu zhi");
 });
 
@@ -93,6 +99,13 @@ async function renderReady(): Promise<void> {
   render(Page);
   await waitFor(() => {
     expect(screen.queryByText("Loading directives…")).toBeNull();
+  });
+}
+
+/** 等下拉菜单完全关闭：bits-ui 菜单打开时锁 body 的 pointer-events，退出动画结束才释放 */
+async function waitForMenuClose(): Promise<void> {
+  await waitFor(() => {
+    expect(document.body.style.pointerEvents).not.toBe("none");
   });
 }
 
@@ -163,9 +176,16 @@ describe("指令页", () => {
     expect(stepText()).toBe(start);
   });
 
-  it("上下移按钮透传并禁用首尾边界", async () => {
+  it("正常模式无排序入口，调整模式上下移透传并禁用首尾边界", async () => {
     const user = userEvent.setup();
     await renderReady();
+
+    // 正常模式：排序入口与复选框均不出现
+    expect(screen.queryByRole("button", { name: "Move directive up" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Move directive down" })).toBeNull();
+    expect(screen.queryByRole("checkbox")).toBeNull();
+
+    await user.click(screen.getByRole("button", { name: "Adjust list" }));
 
     const upButtons = screen.getAllByRole("button", { name: "Move directive up" });
     const downButtons = screen.getAllByRole("button", { name: "Move directive down" });
@@ -176,10 +196,83 @@ describe("指令页", () => {
     await user.click(downButtons[0]);
     expect(moveMock).toHaveBeenCalledWith("d-1", "down");
 
-    // 移动请求结算前所有移动按钮禁用，结算后恢复
+    // 移动请求结算后所有移动按钮禁用，结算后恢复
     await waitFor(() => expect((upButtons[1] as HTMLButtonElement).disabled).toBe(false));
     await user.click(upButtons[1]);
     expect(moveMock).toHaveBeenCalledWith("d-2", "up");
+  });
+
+  it("调整模式切换显隐并禁用详情编辑", async () => {
+    const user = userEvent.setup();
+    await renderReady();
+
+    await user.click(screen.getByRole("button", { name: "Adjust list" }));
+
+    // 新建按钮收起，替换为全选复选框 + 完成按钮；无勾选时批量按钮不出现
+    expect(screen.queryByRole("button", { name: "New directive" })).toBeNull();
+    expect(screen.getByRole("checkbox", { name: "Select all" })).not.toBeNull();
+    expect(screen.getByRole("button", { name: "Done" })).not.toBeNull();
+    expect(screen.queryByRole("button", { name: "Batch actions" })).toBeNull();
+    // 行内开关与单行编辑/删除收起，行首复选框出现
+    expect(screen.queryByRole("switch")).toBeNull();
+    expect(screen.getAllByRole("checkbox").length).toBe(3);
+    // 右侧详情编辑禁用
+    const detail = within(screen.getByTestId("directive-detail"));
+    expect((detail.getByRole("button", { name: "Edit" }) as HTMLButtonElement).disabled).toBe(true);
+
+    await user.click(screen.getByRole("button", { name: "Done" }));
+
+    // 退出后恢复正常模式
+    expect(screen.getByRole("button", { name: "New directive" })).not.toBeNull();
+    expect(screen.queryByRole("checkbox")).toBeNull();
+    expect(screen.getAllByRole("switch").length).toBeGreaterThan(0);
+  });
+
+  it("全选三态与批量启用透传", async () => {
+    const user = userEvent.setup();
+    await renderReady();
+
+    await user.click(screen.getByRole("button", { name: "Adjust list" }));
+    const selectAll = screen.getByRole("checkbox", { name: "Select all" });
+    expect(screen.getByText("0 selected")).not.toBeNull();
+
+    // 单勾一行：计数更新，批量按钮出现
+    await user.click(screen.getByRole("checkbox", { name: "记事本" }));
+    expect(screen.getByText("1 selected")).not.toBeNull();
+    await user.click(screen.getByRole("button", { name: "Batch actions" }));
+    await waitFor(() => {
+      expect(screen.getByText("Enable selected")).not.toBeNull();
+    });
+    await user.click(screen.getByText("Enable selected"));
+    expect(batchEnableMock).toHaveBeenCalledWith(["d-1"], true);
+    await waitForMenuClose();
+
+    // 全选：两行全勾
+    await user.click(selectAll);
+    expect(screen.getByText("2 selected")).not.toBeNull();
+    // 再点全选：清空
+    await user.click(selectAll);
+    expect(screen.getByText("0 selected")).not.toBeNull();
+    expect(screen.queryByRole("button", { name: "Batch actions" })).toBeNull();
+  });
+
+  it("批量删除走二次确认并透传勾选 id", async () => {
+    const user = userEvent.setup();
+    await renderReady();
+
+    await user.click(screen.getByRole("button", { name: "Adjust list" }));
+    await user.click(screen.getByRole("checkbox", { name: "Select all" }));
+    await user.click(screen.getByRole("button", { name: "Batch actions" }));
+    await waitFor(() => {
+      expect(screen.getByText("Delete selected")).not.toBeNull();
+    });
+    await user.click(screen.getByText("Delete selected"));
+
+    const dialog = screen.getByRole("alertdialog");
+    expect(within(dialog).getByText("Delete 2 directives?")).not.toBeNull();
+    await user.click(within(dialog).getByRole("button", { name: "Delete" }));
+
+    expect(batchDeleteMock).toHaveBeenCalledWith(["d-1", "d-2"]);
   });
 
   it("启用切换透传", async () => {

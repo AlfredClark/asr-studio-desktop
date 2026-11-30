@@ -140,6 +140,46 @@ export async function setDirectiveEnabled(id: string, enabled: boolean): Promise
   return updateDirective(id, { enabled });
 }
 
+/** 批量设置启用状态：逐条落盘后统一刷新一次；有失败统一报错并返回假 */
+export async function setDirectivesEnabled(ids: string[], enabled: boolean): Promise<boolean> {
+  let failed = 0;
+  for (const id of ids) {
+    const result = await commands
+      .updateDirective(id, null, null, null, enabled, null, null, null)
+      .result();
+    if (result.status === "error") {
+      failed += 1;
+      reportCommandFailure("[directives] batch set enabled failed", result.error);
+    }
+  }
+  await refreshDirectives();
+  if (failed > 0) {
+    toast.error(m.directives_update_failed());
+    return false;
+  }
+  toast.success(m.directives_updated());
+  return true;
+}
+
+/** 批量删除：逐条落盘后统一刷新一次；有失败统一报错并返回假 */
+export async function deleteDirectives(ids: string[]): Promise<boolean> {
+  let failed = 0;
+  for (const id of ids) {
+    const result = await commands.deleteDirective(id).result();
+    if (result.status === "error") {
+      failed += 1;
+      reportCommandFailure("[directives] batch delete failed", result.error);
+    }
+  }
+  await refreshDirectives();
+  if (failed > 0) {
+    toast.error(m.directives_update_failed());
+    return false;
+  }
+  toast.success(m.directives_updated());
+  return true;
+}
+
 /** 为触发文本建议拼音；失败上报并返回空，调用方保留原值 */
 export async function suggestDirectivePinyin(text: string): Promise<string> {
   return suggestLexiconPinyin(text);
