@@ -19,7 +19,7 @@
   } from "#components/shadcn-svelte/select";
   import { m } from "#libs/i18n/paraglide/messages";
   import { configValue, updateConfig } from "#libs/hooks/config.svelte";
-  import type { AsrLanguage, PasteShortcut } from "#libs/commands/types";
+  import type { AsrLanguage, NumberConversion, PasteShortcut } from "#libs/commands/types";
   import { toast } from "#libs/utils/toast";
   import { groupLabel, lexiconState } from "#libs/hooks/lexicon.svelte";
   import PinyinCorrectionDialog from "./pinyin-correction-dialog.svelte";
@@ -161,6 +161,28 @@
 
   /** 句末移除标点草稿：输入态本地持有，失焦/回车落盘；`null` 表示跟随后端值 */
   let stripPunctDraft = $state<string | null>(null);
+
+  /** 数字转换：后端配置为真值，水合前按不转换渲染 */
+  const numberConversion = $derived(configValue("number_conversion", "off"));
+
+  /** 数字转换选项：值与后端 `NumberConversion` 落盘标签一一对应 */
+  const numberConversionItems: { value: NumberConversion; label: string }[] = [
+    { value: "off", label: m.settings_number_conversion_option_off() },
+    { value: "digits", label: m.settings_number_conversion_option_digits() },
+    { value: "chinese_lower", label: m.settings_number_conversion_option_chinese_lower() },
+    { value: "chinese_upper", label: m.settings_number_conversion_option_chinese_upper() },
+  ];
+
+  /** 数字转换经命令落盘后端；失败不乐观更新，下拉自动回滚 */
+  async function handleNumberConversionChange(value: string): Promise<void> {
+    const mode = numberConversionItems.find((item) => item.value === value)?.value;
+    if (!mode || mode === numberConversion) return;
+    if (await updateConfig({ number_conversion: mode })) {
+      toast.success(m.settings_number_conversion_updated());
+    } else {
+      toast.error(m.settings_number_conversion_update_failed());
+    }
+  }
 
   /** 句末移除标点经命令落盘后端（后端归一化去空格去重）；失败保留草稿，输入框不回滚 */
   async function handleStripPunctSave(): Promise<void> {
@@ -435,6 +457,31 @@
         {/snippet}
       </CardRow>
     {/if}
+    <CardRow
+      label={m.settings_number_conversion_label()}
+      description={m.settings_number_conversion_description()}
+    >
+      {#snippet control()}
+        <Select
+          type="single"
+          value={numberConversion}
+          items={numberConversionItems}
+          onValueChange={(value) => void handleNumberConversionChange(value)}
+        >
+          <SelectTrigger
+            class="w-(--control-column-width)"
+            aria-label={m.settings_number_conversion_label()}
+          >
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {#each numberConversionItems as item (item.value)}
+              <SelectItem value={item.value}>{item.label}</SelectItem>
+            {/each}
+          </SelectContent>
+        </Select>
+      {/snippet}
+    </CardRow>
     <CardRow
       label={m.settings_strip_punct_label()}
       description={m.settings_strip_punct_description()}

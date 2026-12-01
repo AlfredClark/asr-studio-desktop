@@ -257,6 +257,8 @@ export type ConfigPatch = {
 	active_lexicon_groups?: string[] | null,
 	/**  句末移除标点集（写入时归一化：去空格去重） */
 	strip_trailing_punct?: string | null,
+	/**  识别文本的数字呈现形式 */
+	number_conversion?: NumberConversion | null,
 	/**  拼音纠正总开关 */
 	pinyin_correction_enabled?: boolean | null,
 	/**  拼音纠正选中规则 id 列表（写入时清洗：去空、只留已知、去重） */
@@ -333,6 +335,8 @@ export type Config_Deserialize = {
 	active_lexicon_groups?: string[],
 	/**  句末移除标点集：识别输出前剥掉一个句末命中标点；缺失或类型不符回落空串（不处理） */
 	strip_trailing_punct?: string,
+	/**  数字转换：识别输出前把文本中的数字转为目标形式；缺失、类型不符或无法识别回落不转换 */
+	number_conversion?: NumberConversion,
 	/**  拼音纠正总开关：缺失或类型不符时回落 `false`（关闭） */
 	pinyin_correction_enabled?: boolean,
 	/**  拼音纠正选中规则 id 列表；缺失或脏值回落空数组（全不纠正） */
@@ -409,6 +413,8 @@ export type Config_Serialize = {
 	active_lexicon_groups: string[],
 	/**  句末移除标点集：识别输出前剥掉一个句末命中标点；缺失或类型不符回落空串（不处理） */
 	strip_trailing_punct: string,
+	/**  数字转换：识别输出前把文本中的数字转为目标形式；缺失、类型不符或无法识别回落不转换 */
+	number_conversion: NumberConversion,
 	/**  拼音纠正总开关：缺失或类型不符时回落 `false`（关闭） */
 	pinyin_correction_enabled: boolean,
 	/**  拼音纠正选中规则 id 列表；缺失或脏值回落空数组（全不纠正） */
@@ -603,6 +609,20 @@ export type MoveDirection =
 /**  下移：序号增大，仲裁时更优先 */
 "down";
 
+/**
+ *  识别文本的数字呈现形式：落盘值为 `snake_case` 字符串；
+ *  缺键、类型不符或未知标签一律回落不转换
+ */
+export type NumberConversion = 
+/**  不做转换：默认选项，后处理跳过数字转换 */
+"off" | 
+/**  中文数字（含大小写）一律转阿拉伯数字 */
+"digits" | 
+/**  数字一律转中文小写（一二三…） */
+"chinese_lower" | 
+/**  数字一律转中文大写（壹贰叁…） */
+"chinese_upper";
+
 /**  输出原因：调用方据此区分提示文案 */
 export type OutputReason = 
 /**  按配置通道成功投递（含剪贴板模式本身） */
@@ -759,7 +779,7 @@ export type TextSegmentKind =
 /**  替换后的文本（前端加粗展示） */
 "replacement";
 
-/**  文件转写结果：文本 + 音频时长 + 推理耗时 + 词库替换片段，前端直接回显 */
+/**  文件转写结果：文本 + 音频时长 + 推理耗时 + 后处理替换片段，前端直接回显 */
 export type TranscribeResult = {
 	/**  识别文本（空音频或静音时为空字符串，不算失败；已剥句末标点，与投递文本一致） */
 	text: string,
@@ -767,7 +787,7 @@ export type TranscribeResult = {
 	audio_sec: number | null,
 	/**  推理耗时毫秒 */
 	infer_ms: number,
-	/**  词库替换展示片段：无替换时为空 */
+	/**  词库替换展示片段：无替换时为空；数字转换追加同式片段（`Unchanged` 区内） */
 	segments: TextSegment[],
 };
 

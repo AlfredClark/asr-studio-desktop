@@ -46,7 +46,7 @@ pub struct ServiceStatus {
     pub backend: ServiceBackendKind,
 }
 
-/// 文件转写结果：文本 + 音频时长 + 推理耗时 + 词库替换片段，前端直接回显
+/// 文件转写结果：文本 + 音频时长 + 推理耗时 + 后处理替换片段，前端直接回显
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, specta::Type)]
 pub struct TranscribeResult {
     /// 识别文本（空音频或静音时为空字符串，不算失败；已剥句末标点，与投递文本一致）
@@ -55,7 +55,7 @@ pub struct TranscribeResult {
     pub audio_sec: f64,
     /// 推理耗时毫秒
     pub infer_ms: u32,
-    /// 词库替换展示片段：无替换时为空
+    /// 词库替换展示片段：无替换时为空；数字转换追加同式片段（`Unchanged` 区内）
     pub segments: Vec<crate::features::lexicon::TextSegment>,
 }
 
@@ -884,9 +884,13 @@ async fn transcribe_external(
     Ok(post_process_result(app, result))
 }
 
-/// 词库后处理 + 句末剥离：与投递文本同口径，记录、回显、投递三处一致；内外模式共用
+/// 词库后处理 + 数字转换 + 句末剥离：与投递文本同口径，记录、回显、投递三处一致；内外模式共用
 fn post_process_result(app: &tauri::AppHandle, mut result: TranscribeResult) -> TranscribeResult {
-    let (text, mut segments) = crate::features::lexicon::apply_lexicon_detailed(app, &result.text);
+    let (text, segments) = crate::features::lexicon::apply_lexicon_detailed(app, &result.text);
+    // 数字转换只作用于词库未改动的区间：词库 `Replacement` 区已定稿，跳过以免两层痕迹叠加
+    let number_mode = crate::cores::config::load_number_conversion(app);
+    let (text, mut segments) =
+        crate::features::number_conversion::apply_number_detailed(&text, segments, number_mode);
     let strip_set = crate::cores::config::load_strip_trailing_punct(app);
     let stripped = crate::features::output::strip_trailing_punct(&text, &strip_set);
     crate::features::lexicon::truncate_segments(&mut segments, stripped.chars().count());

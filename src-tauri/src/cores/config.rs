@@ -61,6 +61,8 @@ const KEY_CUSTOM_MODEL_DIRS: &str = "custom_model_dirs";
 const KEY_ACTIVE_LEXICON_GROUPS: &str = "active_lexicon_groups";
 /// 句末移除标点集在配置文件中的键名；空串表示不处理，写入时已去空格去重
 const KEY_STRIP_TRAILING_PUNCT: &str = "strip_trailing_punct";
+/// 数字转换在配置文件中的键名；落盘标签见 `NumberConversion`，缺失或脏值回落不转换
+const KEY_NUMBER_CONVERSION: &str = "number_conversion";
 /// 拼音纠正在配置文件中的键名；总开关，默认关闭
 const KEY_PINYIN_CORRECTION_ENABLED: &str = "pinyin_correction_enabled";
 /// 拼音纠正选中规则在配置文件中的键名；值为规则 id 数组，脏 id 写入时过滤
@@ -263,6 +265,44 @@ impl PasteShortcut {
     }
 }
 
+/// 识别文本的数字呈现形式：落盘值为 `snake_case` 字符串；
+/// 缺键、类型不符或未知标签一律回落不转换
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum NumberConversion {
+    /// 不做转换：默认选项，后处理跳过数字转换
+    #[default]
+    Off,
+    /// 中文数字（含大小写）一律转阿拉伯数字
+    Digits,
+    /// 数字一律转中文小写（一二三…）
+    ChineseLower,
+    /// 数字一律转中文大写（壹贰叁…）
+    ChineseUpper,
+}
+
+impl NumberConversion {
+    /// 取对应的落盘标签，与 `serde` 值一致，前后端契约共用
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Digits => "digits",
+            Self::ChineseLower => "chinese_lower",
+            Self::ChineseUpper => "chinese_upper",
+        }
+    }
+
+    /// 容错解析数字转换标签：未知或空标签一律回落不转换
+    pub fn parse(raw: &str) -> Self {
+        match raw.trim() {
+            "digits" => Self::Digits,
+            "chinese_lower" => Self::ChineseLower,
+            "chinese_upper" => Self::ChineseUpper,
+            _ => Self::default(),
+        }
+    }
+}
+
 /// 应用完整配置：各持久化项聚合于此，`store` 内仍按扁平键（`KEY_*`）逐项存储。
 /// 新增字段必须能 `Default`（否则旧文件缺键会解析失败）；写路径统一走 `apply_patch` 逐键写入，
 /// 禁止用陈旧的 `Config` 整体覆盖。
@@ -352,6 +392,10 @@ pub struct Config {
     #[serde(deserialize_with = "de_strip_trailing_punct")]
     #[specta(type = String)]
     pub strip_trailing_punct: String,
+    /// 数字转换：识别输出前把文本中的数字转为目标形式；缺失、类型不符或无法识别回落不转换
+    #[serde(deserialize_with = "de_number_conversion")]
+    #[specta(type = NumberConversion)]
+    pub number_conversion: NumberConversion,
     /// 拼音纠正总开关：缺失或类型不符时回落 `false`（关闭）
     #[serde(deserialize_with = "de_pinyin_correction_enabled")]
     #[specta(type = bool)]
@@ -421,6 +465,7 @@ impl Default for Config {
             custom_model_dirs: HashMap::new(),
             active_lexicon_groups: Vec::new(),
             strip_trailing_punct: String::new(),
+            number_conversion: NumberConversion::default(),
             pinyin_correction_enabled: false,
             pinyin_correction_rules: Vec::new(),
             pinyin_correction_apply_recognition: default_pinyin_correction_apply(),
@@ -493,6 +538,8 @@ pub struct ConfigPatch {
     pub active_lexicon_groups: Option<Vec<String>>,
     /// 句末移除标点集（写入时归一化：去空格去重）
     pub strip_trailing_punct: Option<String>,
+    /// 识别文本的数字呈现形式
+    pub number_conversion: Option<NumberConversion>,
     /// 拼音纠正总开关
     pub pinyin_correction_enabled: Option<bool>,
     /// 拼音纠正选中规则 id 列表（写入时清洗：去空、只留已知、去重）
@@ -757,6 +804,17 @@ where
     Ok(value.as_str().map_or_default(str::to_owned))
 }
 
+/// 容错解析数字转换：经 `serde_json::Value` 中转，非字符串或未知标签一律回落不转换
+fn de_number_conversion<'de, D>(deserializer: D) -> Result<NumberConversion, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let value = Value::deserialize(deserializer)?;
+    Ok(value
+        .as_str()
+        .map_or_else(NumberConversion::default, NumberConversion::parse))
+}
+
 /// 标点集归一化：去空白、去重（保首次序）；写入侧唯一口径，纯函数可单测
 fn normalize_punct_set(raw: &str) -> String {
     let mut seen = std::collections::HashSet::new();
@@ -979,6 +1037,7 @@ pub fn load_config(app: &tauri::AppHandle) -> Config {
         custom_model_dirs: load_custom_model_dirs(app),
         active_lexicon_groups: load_active_lexicon_groups(app),
         strip_trailing_punct: load_strip_trailing_punct(app),
+        number_conversion: load_number_conversion(app),
         pinyin_correction_enabled: load_pinyin_correction_enabled(app),
         pinyin_correction_rules: load_pinyin_correction_rules(app),
         pinyin_correction_apply_recognition: load_pinyin_correction_apply_recognition(app),
@@ -1127,6 +1186,17 @@ pub fn load_strip_trailing_punct(app: &tauri::AppHandle) -> String {
     read_key(app, KEY_STRIP_TRAILING_PUNCT)
         .and_then(|value| value.as_str().map(str::to_owned))
         .unwrap_or_default()
+}
+
+/// 读取持久化的数字转换；未设置、类型不符或无法识别时回落不转换
+///
+/// 转写热路径走此单键读取，不拉全量 `load_config`
+pub fn load_number_conversion(app: &tauri::AppHandle) -> NumberConversion {
+    read_key(app, KEY_NUMBER_CONVERSION).map_or_else(NumberConversion::default, |value| {
+        value
+            .as_str()
+            .map_or_else(NumberConversion::default, NumberConversion::parse)
+    })
 }
 
 /// 读取持久化的拼音纠正总开关；未设置或类型不符时回落 `false`（关闭）
@@ -1351,6 +1421,7 @@ fn reset_patch() -> ConfigPatch {
         custom_model_dirs: Some(HashMap::new()),
         active_lexicon_groups: Some(Vec::new()),
         strip_trailing_punct: Some(String::new()),
+        number_conversion: Some(NumberConversion::default()),
         pinyin_correction_enabled: Some(false),
         pinyin_correction_rules: Some(Vec::new()),
         pinyin_correction_apply_recognition: Some(default_pinyin_correction_apply()),
@@ -1524,6 +1595,12 @@ fn write_asr_service_entries(patch: &ConfigPatch) -> Vec<(&'static str, Value)> 
     let mut entries = Vec::new();
     if let Some(asr_language) = patch.asr_language {
         entries.push((KEY_ASR_LANGUAGE, Value::from(asr_language.as_str())));
+    }
+    if let Some(number_conversion) = patch.number_conversion {
+        entries.push((
+            KEY_NUMBER_CONVERSION,
+            Value::from(number_conversion.as_str()),
+        ));
     }
     if let Some(service_mode) = patch.service_mode {
         entries.push((KEY_SERVICE_MODE, Value::from(service_mode.as_str())));
@@ -1754,6 +1831,7 @@ mod tests {
         assert!(config.custom_model_dirs.is_empty());
         assert_eq!(config.active_lexicon_groups.len(), 0);
         assert_eq!(config.strip_trailing_punct, "");
+        assert_eq!(config.number_conversion, NumberConversion::Off);
         assert!(!config.pinyin_correction_enabled);
         assert_eq!(config.pinyin_correction_rules.len(), 0);
         assert!(config.pinyin_correction_apply_recognition);
@@ -1790,6 +1868,7 @@ mod tests {
             )]),
             active_lexicon_groups: vec![String::from("work"), String::from("dialect")],
             strip_trailing_punct: String::from("，。！"),
+            number_conversion: NumberConversion::ChineseUpper,
             pinyin_correction_enabled: true,
             pinyin_correction_rules: vec![String::from("z_zh"), String::from("n_l")],
             pinyin_correction_apply_recognition: true,
@@ -1805,7 +1884,7 @@ mod tests {
         let raw = serde_json::to_value(&config).expect("config serializes");
         assert_eq!(
             raw,
-            json!({ "locale": "zh-CN", "auto_start": true, "remember_window": true, "auto_check_update": true, "tray_enabled": false, "close_behavior": "minimize_to_tray", "shortcut_quick_open": "Ctrl+Shift+O", "shortcut_voice": "Ctrl+Alt+V", "shortcut_quick_lexicon": "Ctrl+Alt+Q", "shortcut_directive": "Ctrl+Alt+D", "quick_lexicon_group": "g-work", "shortcut_output": "paste", "shortcut_paste_restore": true, "shortcut_paste_shortcut": "ctrl_shift_v", "custom_model_dirs": { "sense-voice-int8": "/models/custom" }, "active_lexicon_groups": ["work", "dialect"], "strip_trailing_punct": "，。！", "pinyin_correction_enabled": true, "pinyin_correction_rules": ["z_zh", "n_l"], "pinyin_correction_apply_recognition": true, "pinyin_correction_apply_directive": false, "asr_language": "auto", "service_mode": "external", "service_server_path": "/opt/sherpa-onnx/bin/server", "service_port": 7006, "service_threads": 4, "service_provider": "cuda", "schema_version": 2 })
+            json!({ "locale": "zh-CN", "auto_start": true, "remember_window": true, "auto_check_update": true, "tray_enabled": false, "close_behavior": "minimize_to_tray", "shortcut_quick_open": "Ctrl+Shift+O", "shortcut_voice": "Ctrl+Alt+V", "shortcut_quick_lexicon": "Ctrl+Alt+Q", "shortcut_directive": "Ctrl+Alt+D", "quick_lexicon_group": "g-work", "shortcut_output": "paste", "shortcut_paste_restore": true, "shortcut_paste_shortcut": "ctrl_shift_v", "custom_model_dirs": { "sense-voice-int8": "/models/custom" }, "active_lexicon_groups": ["work", "dialect"], "strip_trailing_punct": "，。！", "number_conversion": "chinese_upper", "pinyin_correction_enabled": true, "pinyin_correction_rules": ["z_zh", "n_l"], "pinyin_correction_apply_recognition": true, "pinyin_correction_apply_directive": false, "asr_language": "auto", "service_mode": "external", "service_server_path": "/opt/sherpa-onnx/bin/server", "service_port": 7006, "service_threads": 4, "service_provider": "cuda", "schema_version": 2 })
         );
         let back: Config = serde_json::from_value(raw).expect("config deserializes");
         assert_eq!(back, config);
@@ -2392,6 +2471,8 @@ mod tests {
         assert_eq!(provider.service_provider, Some(ServiceProvider::Cuda));
     }
 
+    // 键级覆盖断言逐键展开，行数随配置项增长，豁免行数门禁
+    #[allow(clippy::too_many_lines)]
     #[test]
     fn patch_writes_only_submitted_keys() {
         let untouched = write_entries(&ConfigPatch::default());
@@ -2427,6 +2508,7 @@ mod tests {
             pinyin_correction_apply_recognition: Some(true),
             pinyin_correction_apply_directive: Some(false),
             asr_language: Some(AsrLanguage::Auto),
+            number_conversion: Some(NumberConversion::Digits),
             service_mode: Some(ServiceMode::External),
             service_server_path: Some(String::from("/opt/sherpa-onnx/bin/server")),
             service_port: Some(7006),
@@ -2458,6 +2540,7 @@ mod tests {
                 KEY_PINYIN_CORRECTION_APPLY_RECOGNITION,
                 KEY_PINYIN_CORRECTION_APPLY_DIRECTIVE,
                 KEY_ASR_LANGUAGE,
+                KEY_NUMBER_CONVERSION,
                 KEY_SERVICE_MODE,
                 KEY_SERVICE_SERVER_PATH,
                 KEY_SERVICE_PORT,
@@ -2488,11 +2571,53 @@ mod tests {
         assert_eq!(patched[19].1, json!(true));
         assert_eq!(patched[20].1, json!(false));
         assert_eq!(patched[21].1, json!("auto"));
-        assert_eq!(patched[22].1, json!("external"));
-        assert_eq!(patched[23].1, json!("/opt/sherpa-onnx/bin/server"));
-        assert_eq!(patched[24].1, json!(7006));
-        assert_eq!(patched[25].1, json!(4));
-        assert_eq!(patched[26].1, json!("cuda"));
+        assert_eq!(patched[22].1, json!("digits"));
+        assert_eq!(patched[23].1, json!("external"));
+        assert_eq!(patched[24].1, json!("/opt/sherpa-onnx/bin/server"));
+        assert_eq!(patched[25].1, json!(7006));
+        assert_eq!(patched[26].1, json!(4));
+        assert_eq!(patched[27].1, json!("cuda"));
+    }
+
+    #[test]
+    fn number_conversion_falls_back_to_off() {
+        for mode in [
+            NumberConversion::Off,
+            NumberConversion::Digits,
+            NumberConversion::ChineseLower,
+            NumberConversion::ChineseUpper,
+        ] {
+            assert_eq!(NumberConversion::parse(mode.as_str()), mode);
+        }
+        for (raw, expected) in [
+            (json!({}), NumberConversion::Off),
+            (
+                json!({ "number_conversion": "digits" }),
+                NumberConversion::Digits,
+            ),
+            (
+                json!({ "number_conversion": "chinese_lower" }),
+                NumberConversion::ChineseLower,
+            ),
+            (
+                json!({ "number_conversion": "chinese_upper" }),
+                NumberConversion::ChineseUpper,
+            ),
+            (
+                json!({ "number_conversion": "  digits  " }),
+                NumberConversion::Digits,
+            ),
+            (
+                json!({ "number_conversion": "arabic" }),
+                NumberConversion::Off,
+            ),
+            (json!({ "number_conversion": "" }), NumberConversion::Off),
+            (json!({ "number_conversion": 5 }), NumberConversion::Off),
+            (json!({ "number_conversion": null }), NumberConversion::Off),
+        ] {
+            let config: Config = serde_json::from_value(raw).expect("config parsed");
+            assert_eq!(config.number_conversion, expected);
+        }
     }
 
     #[test]
@@ -2676,6 +2801,7 @@ mod tests {
             pinyin_correction_apply_recognition: Some(true),
             pinyin_correction_apply_directive: Some(true),
             asr_language: Some(AsrLanguage::Auto),
+            number_conversion: Some(NumberConversion::Digits),
             service_mode: Some(ServiceMode::External),
             service_server_path: Some(String::from("/opt/sherpa-onnx/bin/server")),
             service_port: Some(7006),
@@ -2710,12 +2836,13 @@ mod tests {
         assert_eq!(entries[19].1, json!(true));
         assert_eq!(entries[20].1, json!(true));
         assert_eq!(entries[21].1, json!(AsrLanguage::default().as_str()));
-        assert_eq!(entries[22].1, json!(ServiceMode::default().as_str()));
-        assert_eq!(entries[23].1, json!(""));
-        assert_eq!(entries[24].1, json!(default_service_port()));
-        assert_eq!(entries[25].1, json!(0));
-        assert_eq!(entries[26].1, json!(ServiceProvider::default().as_str()));
-        assert_eq!(entries[27].1, json!(CURRENT_SCHEMA_VERSION));
+        assert_eq!(entries[22].1, json!(NumberConversion::default().as_str()));
+        assert_eq!(entries[23].1, json!(ServiceMode::default().as_str()));
+        assert_eq!(entries[24].1, json!(""));
+        assert_eq!(entries[25].1, json!(default_service_port()));
+        assert_eq!(entries[26].1, json!(0));
+        assert_eq!(entries[27].1, json!(ServiceProvider::default().as_str()));
+        assert_eq!(entries[28].1, json!(CURRENT_SCHEMA_VERSION));
     }
 
     #[test]
@@ -2738,6 +2865,7 @@ mod tests {
             custom_model_dirs: HashMap::new(),
             active_lexicon_groups: Vec::new(),
             strip_trailing_punct: String::new(),
+            number_conversion: NumberConversion::default(),
             pinyin_correction_enabled: false,
             pinyin_correction_rules: Vec::new(),
             pinyin_correction_apply_recognition: default_pinyin_correction_apply(),

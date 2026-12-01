@@ -31,6 +31,7 @@ const configStateMock = vi.hoisted(() => ({
     custom_model_dirs: {},
     active_lexicon_groups: [],
     strip_trailing_punct: "",
+    number_conversion: "off",
     shortcut_voice: "",
     schema_version: 1,
   },
@@ -83,6 +84,7 @@ beforeEach(() => {
     custom_model_dirs: {},
     active_lexicon_groups: [],
     strip_trailing_punct: "",
+    number_conversion: "off",
     shortcut_voice: "",
     schema_version: 1,
   };

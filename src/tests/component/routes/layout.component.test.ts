@@ -154,6 +154,7 @@ describe("根布局启动水合", () => {
     custom_model_dirs: {},
     active_lexicon_groups: [],
     strip_trailing_punct: "",
+    number_conversion: "off",
     pinyin_correction_enabled: false,
     pinyin_correction_rules: [],
     pinyin_correction_apply_recognition: true,

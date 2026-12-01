@@ -482,6 +482,23 @@ describe("服务页", () => {
     expect(updateConfigMock).toHaveBeenCalledWith({ strip_trailing_punct: "，。 !" });
   });
 
+  it("数字转换切换经命令落盘", async () => {
+    const user = userEvent.setup();
+    configStateMock.value = {
+      shortcut_output: "clipboard",
+      shortcut_paste_restore: false,
+    };
+    render(Page);
+
+    await user.click(screen.getByRole("combobox", { name: m.settings_number_conversion_label() }));
+    await waitFor(() => {
+      expect(document.querySelector('[data-value="digits"]')).not.toBeNull();
+    });
+    await user.click(document.querySelector('[data-value="digits"]') as HTMLElement);
+
+    expect(updateConfigMock).toHaveBeenCalledWith({ number_conversion: "digits" });
+  });
+
   it("挂载即刷新词库快照", async () => {
     render(Page);
 
