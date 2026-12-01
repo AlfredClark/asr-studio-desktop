@@ -123,8 +123,9 @@
             <div class="flex flex-col gap-4 pr-1">
               {#each categories as { key, title } (key)}
                 {@const entries = modelsState.entries.filter((entry) => entry.category === key)}
+                {@const readyCount = entries.filter((entry) => entry.status === "ready").length}
                 {#if entries.length > 0}
-                  <ModelGroup title={title()} count={entries.length}>
+                  <ModelGroup title={title()} ready={readyCount} total={entries.length}>
                     {#each entries as entry (entry.id)}
                       <ModelListItem
                         {entry}
