@@ -538,16 +538,21 @@ pub fn build_segments(raw: &str, spans: &[AppliedSpan]) -> Vec<TextSegment> {
     segments
 }
 
-/// 按目标字符数从尾部截断片段：句末标点剥离后调用，保持片段与剥离后文本对齐
+/// 按目标字符数从尾部截断片段：句末标点剥离后调用，保持片段与剥离后文本对齐；
+/// 只计输出字符（`Unchanged` + `Replacement`），`Original` 为已删原文，不占输出坐标，跳过
 pub fn truncate_segments(segments: &mut Vec<TextSegment>, keep_chars: usize) {
     let mut drop = segments
         .iter()
+        .filter(|segment| segment.kind != TextSegmentKind::Original)
         .map(|segment| segment.text.chars().count())
         .sum::<usize>()
         .saturating_sub(keep_chars);
     for segment in segments.iter_mut().rev() {
         if drop == 0 {
             break;
+        }
+        if segment.kind == TextSegmentKind::Original {
+            continue;
         }
         let len = segment.text.chars().count();
         if len <= drop {
@@ -1740,6 +1745,7 @@ mod tests {
     fn truncate_segments_cuts_trailing_chars_only() {
         use super::TextSegmentKind::{Original, Replacement, Unchanged};
 
+        // 输出文本为 `你好` + `。` 共 3 字：删除线不占输出坐标，keep=3 时一个字都不动
         let mut segments = vec![
             super::TextSegment {
                 kind: Unchanged,
@@ -1759,9 +1765,48 @@ mod tests {
             .iter()
             .map(|segment| segment.text.as_str())
             .collect();
-        // 从尾部共剥掉 2 个字符：末片段清空移除，原文片段缩为 1 字
-        assert_eq!(texts, vec!["你好", "，"]);
+        assert_eq!(texts, vec!["你好", "，。", "。"]);
+
+        // keep=2 时只剥尾部 1 字：替换片段清空移除，删除线原样保留
+        super::truncate_segments(&mut segments, 2);
+        let texts: Vec<&str> = segments
+            .iter()
+            .map(|segment| segment.text.as_str())
+            .collect();
+        assert_eq!(texts, vec!["你好", "，。"]);
         assert_eq!(segments[1].kind, Original);
+    }
+
+    #[test]
+    fn truncate_segments_keeps_tail_with_number_trace() {
+        use super::TextSegmentKind::{Original, Replacement, Unchanged};
+
+        // 数字转换 `一百二十三`→`123`：输出文本 `有123个人。` 共 7 字，
+        // 剥句末 `。` 后 keep=6，尾部 `个人` 必须完整，只去标点
+        let mut segments = vec![
+            super::TextSegment {
+                kind: Unchanged,
+                text: "有".to_owned(),
+            },
+            super::TextSegment {
+                kind: Original,
+                text: "一百二十三".to_owned(),
+            },
+            super::TextSegment {
+                kind: Replacement,
+                text: "123".to_owned(),
+            },
+            super::TextSegment {
+                kind: Unchanged,
+                text: "个人。".to_owned(),
+            },
+        ];
+        super::truncate_segments(&mut segments, 6);
+        let texts: Vec<&str> = segments
+            .iter()
+            .map(|segment| segment.text.as_str())
+            .collect();
+        assert_eq!(texts, vec!["有", "一百二十三", "123", "个人"]);
     }
 
     #[test]
