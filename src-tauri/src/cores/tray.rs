@@ -1,5 +1,9 @@
 //! 系统托盘：图标 + 双菜单项（显示/隐藏、退出），菜单文案跟随界面语言。
 //!
+//! 交互约定：左键只做显示（幂等，已在前台则无操作），右键弹菜单；
+//! 菜单 `显示/隐藏` 保留显隐切换，图标点击永不隐藏窗口，避免左键误触藏窗。
+//! Linux `StatusNotifier/AppIndicator` 不支持禁左键菜单，左键仍可能弹菜单，以菜单为准。
+//!
 //! 开关控制图标显隐，关闭行为由 `config::coerce_patch` 规整：托盘关闭时“最小化到托盘”
 //! 无处可去，落盘前已回落弹窗提示，此处只读生效值，不做二次决策。
 
@@ -44,6 +48,7 @@ pub fn setup(app: &tauri::App) {
     let tray = match TrayIconBuilder::with_id(TRAY_ID)
         .icon(icon)
         .menu(&menu)
+        .show_menu_on_left_click(false)
         .on_menu_event(on_menu_event)
         .on_tray_icon_event(on_tray_icon_event)
         .build(handle)
@@ -88,26 +93,44 @@ fn on_menu_event(app: &AppHandle, event: tauri::menu::MenuEvent) {
     }
 }
 
-/// 托盘图标事件：仅双击切换显隐；单击故意无操作，避免与双击判定打架；
-/// 右键菜单为平台默认行为，不另行处理（Linux `AppIndicator` 下双击可能不可靠，以菜单为准）
+/// 托盘图标事件：左键只做显示（单击/双击均可，幂等无害，照顾双击习惯）；
+/// 右键/中键一律忽略，等平台弹菜单（Linux `AppIndicator` 下左键仍可能弹菜单，以菜单为准）
 /// 回调签名由 `TrayIconBuilder` 固定，`event` 按值传递无法避免
 #[allow(clippy::needless_pass_by_value)]
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn on_tray_icon_event(tray: &tauri::tray::TrayIcon, event: tauri::tray::TrayIconEvent) {
     use tauri::tray::{MouseButton, TrayIconEvent};
 
-    if matches!(
+    let is_left_show = matches!(
         event,
-        TrayIconEvent::DoubleClick {
+        TrayIconEvent::Click {
+            button: MouseButton::Left,
+            ..
+        } | TrayIconEvent::DoubleClick {
             button: MouseButton::Left,
             ..
         }
-    ) {
-        toggle_main_window(tray.app_handle());
+    );
+    if is_left_show {
+        show_main_window(tray.app_handle());
     }
 }
 
-/// 切换主窗口显隐：可见则藏起，否则恢复、显示并聚焦
+/// 显示主窗口并聚焦：最小化先恢复，已在前台则为空操作；永不隐藏窗口
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn show_main_window(app: &AppHandle) {
+    let Some(window) = app.get_webview_window("main") else {
+        log::warn!("main window not found for tray show");
+        return;
+    };
+    if let Err(err) = window.unminimize().and_then(|()| window.show()) {
+        log::warn!("failed to show main window from tray: {err:#}");
+        return;
+    }
+    let _ = window.set_focus();
+}
+
+/// 切换主窗口显隐：仅托盘菜单调用，图标点击永不经此隐藏窗口
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn toggle_main_window(app: &AppHandle) {
     let Some(window) = app.get_webview_window("main") else {
