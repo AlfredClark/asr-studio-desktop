@@ -9,8 +9,6 @@ db-urls = ["https://github.com/rustsec/advisory-db"]
 ignore = [
   # paste：经 specta → tauri-specta 引入，过程宏仅构建期使用，不进运行时
   { id = "RUSTSEC-2024-0436", reason = "transitive via specta/tauri-specta, build-time proc-macro only, no safe upgrade per advisory" },
-  # proc-macro-error：经 glib/gtk（仅 Linux 托盘链 tray-icon → tauri）引入，构建期使用
-  { id = "RUSTSEC-2024-0370", reason = "transitive via gtk stack on linux tray backend, build-time only, no safe upgrade per advisory" },
   # ttf-parser：经 fontdb → tauri-plugin-system-fonts（系统字体枚举）引入
   { id = "RUSTSEC-2026-0192", reason = "transitive via fontdb/tauri-plugin-system-fonts, no safe upgrade per advisory" },
   # zbus_names / zvariant / zvariant_derive：经 zbus 5（仅 Linux，tauri-plugin-opener / single-instance 的 D-Bus 依赖）引入，
