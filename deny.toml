@@ -5,7 +5,9 @@
 db-urls = ["https://github.com/rustsec/advisory-db"]
 # 以下忽略均为 tauri 生态传递依赖，公告本身注明无安全升级可用（unmaintained 非可利用漏洞），
 # 本仓无法直接升级，只能等上游（tauri / tauri-specta / gtk / zbus 系）迁移；每次升级 tauri 系依赖时重访本表。
-# zip 漏洞（RUSTSEC-2026-0367/0368/0369）刻意不列入忽略：修复需 zip ≥ 9，等 tauri-plugin-updater 放开 `zip = "4"` 后重访。
+# zip 漏洞（RUSTSEC-2026-0367/0368/0369/0548）刻意不列入忽略：修复需 zip ≥ 9；
+# sherpa-onnx 2.0.4 起经 sherpa-onnx-sys 自带 zip 9.9.0，sherpa 侧缺口已关闭，
+# updater 侧仍等上游放开 `zip = "4"` 后重访。
 ignore = [
   # paste：经 specta → tauri-specta 引入，过程宏仅构建期使用，不进运行时
   { id = "RUSTSEC-2024-0436", reason = "transitive via specta/tauri-specta, build-time proc-macro only, no safe upgrade per advisory" },

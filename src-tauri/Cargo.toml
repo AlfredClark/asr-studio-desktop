@@ -47,7 +47,7 @@ tar = "0.4.46"
 bzip2 = "0.6.1"
 futures-util = "0.3.34"
 tokio = { version = "1.54.0", features = ["rt", "macros", "sync", "time"] }
-sherpa-onnx = "1.13.8"
+sherpa-onnx = "2.0.4"
 cpal = "0.18.2"
 hound = "3.5.1"
 enigo = "0.6.1"
