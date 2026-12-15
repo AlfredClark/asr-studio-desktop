@@ -140,7 +140,7 @@
               description={m.home_step1_description()}
               done={isReady}
               actionLabel={m.home_step1_action()}
-              onAction={() => void goto(resolve("/models"))}
+              onAction={() => void goto(resolve("models"))}
             />
             <HomeOnboardingStep
               index={2}
@@ -157,7 +157,7 @@
               description={m.home_step3_description()}
               done={records.length > 0}
               actionLabel={m.home_step3_action()}
-              onAction={() => void goto(resolve("/service"))}
+              onAction={() => void goto(resolve("service"))}
             />
           </div>
         </CardContent>
@@ -175,7 +175,7 @@
           actionDisabled={switching || (!running && serviceState.selectedModel == null)}
           onAction={() => void (running ? stopService() : startService())}
           secondaryLabel={m.home_service_manage()}
-          onSecondaryAction={() => void goto(resolve("/service"))}
+          onSecondaryAction={() => void goto(resolve("service"))}
         >
           {#snippet headerExtra()}
             <Badge variant={running ? "default" : "secondary"}>{statusLabel()}</Badge>
@@ -242,7 +242,7 @@
         <HomeStatusCard
           title={m.nav_models()}
           actionLabel={m.home_models_action()}
-          onAction={() => void goto(resolve("/models"))}
+          onAction={() => void goto(resolve("models"))}
         >
           <p class="truncate text-sm tabular-nums">
             {#if readyModels.length > 0}
@@ -263,7 +263,7 @@
         <HomeStatusCard
           title={m.nav_lexicon()}
           actionLabel={m.home_lexicon_action()}
-          onAction={() => void goto(resolve("/lexicon"))}
+          onAction={() => void goto(resolve("lexicon"))}
         >
           <p class="truncate text-sm tabular-nums">
             {m.home_lexicon_groups({ total: lexiconGroupTotal })} ·
@@ -278,7 +278,7 @@
         <HomeStatusCard
           title={m.nav_directives()}
           actionLabel={m.home_directives_action()}
-          onAction={() => void goto(resolve("/directives"))}
+          onAction={() => void goto(resolve("directives"))}
         >
           <p class="text-sm tabular-nums">
             {m.home_directives_summary({ enabled: directiveEnabled, total: directiveTotal })}
@@ -302,7 +302,7 @@
             <div class="flex flex-col items-start gap-2">
               <p class="text-sm text-muted-foreground">{m.home_recent_empty()}</p>
               <p class="text-xs text-muted-foreground">{m.home_recent_session()}</p>
-              <Button size="sm" variant="outline" onclick={() => void goto(resolve("/service"))}>
+              <Button size="sm" variant="outline" onclick={() => void goto(resolve("service"))}>
                 {m.home_step3_action()}
               </Button>
             </div>

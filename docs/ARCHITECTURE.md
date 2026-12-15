@@ -11,12 +11,12 @@
 - **前端框架：** SvelteKit + Svelte，SPA 模式（`adapter-static` + `fallback: index.html`，`ssr = false`）。
 - **UI / 样式：** shadcn-svelte（nova / neutral）+ Tailwind CSS v4（`@tailwindcss/vite` + `tailwind-merge` / `tailwind-variants` / `tw-animate-css`）；图标 `@lucide/svelte`，字体 `@fontsource-variable/geist`；主题经 `mode-watcher` + `layout.css` 的 `.dark` 变体；配色经 `themes.css` 的 `[data-color-theme]` 11 套配色主题（10 命名加默认 `neutral` 回落，暗色须用 `:root.dark[data-color-theme]` 显式组合）；`cn()` 合并类名。
 - **前端插件：** `@tauri-apps/api` + `@tauri-apps/plugin-log`（日志上报）/ `@tauri-apps/plugin-opener` / `@tauri-apps/plugin-deep-link` / `tauri-plugin-system-fonts-api`（系统字体探测）。
-- **前后端契约：** tauri-specta + `specta` / `specta-typescript`；Rust 侧 `#[tauri::command]` + `#[specta::specta]` 导出类型，生成物 `src/libs/commands/bindings.ts`（禁手改，但需要提交）。
+- **前后端契约：** tauri-specta + `specta` / `specta-typescript`；Rust 侧 `#[tauri::command]` 经 `collect_commands!` 导出类型（tauri-specta rc.30 起不再需要 `#[specta::specta]`），生成物 `src/libs/commands/bindings.ts`（禁手改，但需要提交）。
 - **国际化：** 前端 Paraglide（策略 `localStorage` + `baseLocale`，CLI 为 `@inlang/cli`）；后端 rust-i18n（`src-tauri/locales/*.yml`，`fallback = "en"`）。
 - **后端：** Tauri v2 + Rust（`edition = "2024"`，工具链由 `rust-toolchain.toml` 锁定，`tauri-build` 构建脚本）。
 - **后端插件：** `opener` / `store` / `log` / `os` / `updater` / `autostart` / `window-state` / `system-fonts` / `single-instance` / `deep-link` / `clipboard-manager`——依次对应外部打开、持久化（`config.json` 存 `locale`）、日志、系统语言与平台信息采集（`tauri-plugin-os` 仅作 Rust 库使用）、自动更新 / 开机自启 / 窗口状态（仅非移动端启用）、系统字体探测（`plugins/system_fonts.rs`）、单实例（二次启动聚焦 + 深链参数转发，仅桌面端）、深链协议（`plugins.deep-link.desktop.schemes`）、剪贴板纯文本。
 - **后端支撑：** `serde` / `serde_json` + `chrono`（UTC 时间）+ `log` 门面 + `thiserror` / `anyhow`（统一错误 `CommandError` / `CommandResult`）。
-- **构建 / 质量：** Vite（固定端口 `1420`）+ `svelte-check` 严格 TS 检查 + ESLint / Prettier + vitest；包管理器 `pnpm`（`engines.node >= 24`）；`pnpm-lock.yaml` 与 `Cargo.lock` 均提交。
+- **构建 / 质量：** Vite（固定端口 `1420`）+ `svelte-check` 严格 TS 检查 + ESLint / Prettier + vitest；包管理器 `pnpm`（`engines.node >= 26`）；`pnpm-lock.yaml` 与 `Cargo.lock` 均提交。
 - **部署：** GitHub Actions + Tauri bundler；入口 `.github/workflows/ci.yml`（质量门禁）、`release.yml`（打包发布）。
 
 **版本查询命令：**
@@ -85,10 +85,9 @@ asr-studio-desktop/
 ├── .github/workflows/              # ci.yml（质量门禁）、release.yml（打包发布）
 ├── Cargo.toml                      # 虚拟工作区 + 全局 lints / profile
 ├── package.json                    # 脚本、前端依赖与路径别名（imports 字段）
-├── svelte.config.ts                # adapter-static 与 Svelte 预处理器配置
-├── vite.config.ts                  # Vite + SvelteKit + Tailwind + Paraglide 插件，固定端口 1420
+├── vite.config.ts                  # Vite + SvelteKit 3 配置（adapter / preprocess 在此）+ Tailwind + Paraglide 插件，固定端口 1420
 ├── vitest.config.ts                # 单元测试配置（复用 sveltekit() 插件；别名由 package.json imports 提供）
-├── tsconfig.json                   # 继承 .svelte-kit 生成配置与 tsconfig.aliases.json，TS 严格检查选项
+├── tsconfig.json                   # 继承 $app/tsconfig 与 tsconfig.aliases.json，TS 严格检查选项
 ├── tsconfig.aliases.json           # # 别名的 TS 侧镜像（权威在 package.json imports；check:sync 校验一致）
 └── AGENTS.md                       # 常驻开发规范（自动加载入口）
 ```
@@ -111,7 +110,7 @@ Svelte 组件 → libs/commands（链式 API）→ commands/（Rust 薄封装）
 
 ## 路径别名与配置唯一来源
 
-- 路径别名（`#assets` / `#components` / `#libs`）唯一来源是 `package.json` 的 `imports` 字段（Node subpath imports，Vite / Vitest 原生解析）；TS 检查器（tsc / svelte-check）读 `tsconfig.aliases.json` 的只读镜像 `paths`（TS 对 imports 映射目标按 Node 语义不做隐式扩展名补全），由 `scripts/check-version-sync.ts` 在 `pnpm check` 中校验一致；不写入 `svelte.config.ts` / `vite.config.ts`（SvelteKit 已弃用 `kit.alias`，勿再启用）。
+- 路径别名（`#assets` / `#components` / `#libs`）唯一来源是 `package.json` 的 `imports` 字段（Node subpath imports，Vite / Vitest 原生解析）；TS 检查器（tsc / svelte-check）读 `tsconfig.aliases.json` 的只读镜像 `paths`（TS 对 imports 映射目标按 Node 语义不做隐式扩展名补全），由 `scripts/check-version-sync.ts` 在 `pnpm check` 中校验一致；不写入 `vite.config.ts`（SvelteKit 已弃用 `kit.alias`，勿再启用）。
 - `components.json` 的 `aliases.*` 必须与别名表写法一致（`aliases.hooks` 即 `#libs/hooks`）——CLI 生成的组件按其值发 import，改别名时两处同步，避免漂移。
 - Paraglide 编译选项唯一来源是 `src/libs/i18n/project.inlang/paraglide.config.ts`（CLI 与 vite 插件都读它），禁止往 `package.json` / `vite.config.ts` 各写一份。
 - 新增外部 URL 必须同步更新 `capabilities/*.json` 与 `tauri.conf.json` 的 CSP（`updater` 下载端点由 Rust 侧发起，不受 WebView CSP 约束，无需同步 CSP）。

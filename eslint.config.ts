@@ -6,7 +6,6 @@ import { defineConfig, globalIgnores, includeIgnoreFile } from "eslint/config";
 import globals from "globals";
 import svelteParser from "svelte-eslint-parser";
 import ts from "typescript-eslint";
-import svelteConfig from "./svelte.config.js";
 
 const gitignorePath = fileURLToPath(new URL("./.gitignore", import.meta.url));
 
@@ -57,7 +56,6 @@ export default defineConfig(
       parserOptions: {
         parser: ts.parser,
         extraFileExtensions: [".svelte"],
-        svelteConfig,
       },
       globals: { ...globals.browser, ...viteDefineGlobals },
     },

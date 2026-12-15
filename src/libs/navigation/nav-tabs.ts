@@ -1,6 +1,7 @@
 // 顶部导航标签注册表：`path` 与 SvelteKit 路由一一对应，同时作为 tabs 的取值。
 // 文案直接取 Paraglide 消息函数；运行时的 getLocale 已由 #libs/i18n/locale.svelte.ts 覆盖为
 // 响应式读取，启动水合对齐（不重载）后自动重渲染，故此处无需响应式包装。
+import type { Path } from "$app/types";
 import InfoIcon from "@lucide/svelte/icons/info";
 import HouseIcon from "@lucide/svelte/icons/house";
 import SettingsIcon from "@lucide/svelte/icons/settings";
@@ -26,6 +27,11 @@ export type NavTab = (typeof NAV_TABS)[number];
 
 /** 已登记的页面路径，`resolve()` 需要具体的路由字面量而非 `string` */
 export type NavTabPath = NavTab["path"];
+
+/** SvelteKit 3 的 `resolve()` 接受无前导 `/` 的 pathname；注册表保留页面路径用于当前页高亮匹配 */
+export function resolveNavPath(path: NavTabPath): Path {
+  return (path === "/" ? "" : path.slice(1)) as Path;
+}
 
 /** 按路径匹配标签，未命中返回 `undefined`（子页面等不选中任何标签） */
 export function resolveNavTab(pathname: string): NavTab | undefined {

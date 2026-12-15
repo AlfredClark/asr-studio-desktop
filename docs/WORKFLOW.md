@@ -2,7 +2,7 @@
 
 > 按需文档：跑命令、改文案、加后端命令、发版、验收时读本文件；日常规则结论见 `AGENTS.md`。
 > 所有命令以仓库根目录为基准执行；优先使用以下命令，禁止另起等效命令。
-> 包管理器为 `pnpm@12.29.0`（以 `package.json` 的 `packageManager` 为准），Node `>=24`（CI 用 `node@26` LTS）；Rust 工具链锁定 `1.100.1`（见 `rust-toolchain.toml`）。此处为高频清单，完整脚本以 `package.json` 为准。
+> 包管理器为 `pnpm@12.29.0`（以 `package.json` 的 `packageManager` 为准），Node `>=26`（CI 用 `node@26` LTS）；Rust 工具链锁定 `1.100.1`（见 `rust-toolchain.toml`）。此处为高频清单，完整脚本以 `package.json` 为准。
 
 ---
 
@@ -64,7 +64,7 @@ pnpm release                       # bumpp 联动升级三处版本号（package
 
 ## 命令契约流程
 
-`features/<name>.rs` 实现业务（`features/mod.rs` 声明 `pub mod <name>;`）→ `commands/<name>.rs` 薄封装（`CommandResult` + 双注解 `#[tauri::command]` / `#[specta::specta]` + 进 `collect_commands!`）→ `cargo test` 重生成 `bindings.ts` → 前端链式 API 调用 → 联调。
+`features/<name>.rs` 实现业务（`features/mod.rs` 声明 `pub mod <name>;`）→ `commands/<name>.rs` 薄封装（`CommandResult` + `#[tauri::command]` + 进 `collect_commands!`）→ `cargo test` 重生成 `bindings.ts` → 前端链式 API 调用 → 联调。
 
 禁止跳过生成步骤直接改代码：必须先改 `features/` + `commands/`，再 `cargo test` 重生成 `bindings.ts`，最后改前端调用；禁止手改 `bindings.ts`。
 

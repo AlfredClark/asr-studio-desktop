@@ -8,7 +8,7 @@
     SidebarMenuButton,
     SidebarMenuItem,
   } from "#components/shadcn-svelte/sidebar";
-  import { NAV_TABS, resolveNavCurrent } from "#libs/navigation/nav-tabs";
+  import { NAV_TABS, resolveNavCurrent, resolveNavPath } from "#libs/navigation/nav-tabs";
   import { cn } from "#libs/utils/shadcn-svelte";
 
   const pathname = $derived(page.url.pathname);
@@ -23,7 +23,7 @@
         isActive={current !== undefined}
         aria-current={current}
         tooltipContent={tab.label()}
-        onclick={() => void goto(resolve(tab.path))}
+        onclick={() => void goto(resolve(resolveNavPath(tab.path)))}
       >
         <Icon />
         <span>{tab.label()}</span>

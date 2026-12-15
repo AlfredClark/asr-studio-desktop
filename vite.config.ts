@@ -1,5 +1,7 @@
 import { paraglideVitePlugin } from "@inlang/paraglide-js";
+import adapter from "@sveltejs/adapter-static";
 import { sveltekit } from "@sveltejs/kit/vite";
+import { vitePreprocess } from "@sveltejs/vite-plugin-svelte";
 import tailwindcss from "@tailwindcss/vite";
 import { defineConfig } from "vite";
 import tauriConf from "./src-tauri/tauri.conf.json" with { type: "json" };
@@ -12,7 +14,15 @@ const host = process.env.TAURI_DEV_HOST;
 export default defineConfig(async () => ({
   plugins: [
     tailwindcss(),
-    await sveltekit(),
+    await sveltekit({
+      // 使用 vitePreprocess 支持 <style lang="postcss"> 或 <script lang="ts">
+      preprocess: vitePreprocess(),
+      // 使用适配器静态并回退到 index.html，将网站置于SPA模式
+      adapter: adapter({
+        fallback: "index.html",
+      }),
+      // 路径别名（#assets / #components / #libs）统一在 package.json 的 imports 字段声明
+    }),
     paraglideVitePlugin({
       project: "./src/libs/i18n/project.inlang",
     }),

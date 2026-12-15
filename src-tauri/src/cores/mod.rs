@@ -24,9 +24,13 @@ pub mod types;
 pub mod updater;
 
 /// 应用启动时的核心初始化：挂载事件系统并装配应用配置（含界面语言），最后挂载系统托盘
-pub fn setup(app: &tauri::App, builder: &Builder<tauri::Wry>) {
-    specta::setup(app, builder);
+pub fn setup(
+    app: &tauri::App,
+    builder: &Builder<tauri::Wry>,
+) -> Result<(), tauri_specta::MountEventsError> {
+    specta::setup(app, builder)?;
     config::setup(app);
     shortcut::setup(app);
     tray::setup(app);
+    Ok(())
 }

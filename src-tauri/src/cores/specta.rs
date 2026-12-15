@@ -1,16 +1,22 @@
 //! 契约导出：`tauri-specta` 构建器初始化与 `bindings.ts` 生成入口。
 
 use crate::commands::collect_commands;
-use tauri_specta::Builder;
+use tauri_specta::{Builder, ErrorHandlingMode};
 
 /// 构建 `specta` 构建器并注册全部命令（命令清单见 `commands` 的 `collect_commands!`）
 pub fn init_builder() -> Builder<tauri::Wry> {
-    Builder::<tauri::Wry>::new().commands(collect_commands!())
+    Builder::<tauri::Wry>::new()
+        // 前端 EnhancedCommand 按 { status: "ok" | "error" } 分支结算，显式锁定结果模式
+        .error_handling(ErrorHandlingMode::Result)
+        .commands(collect_commands!())
 }
 
 /// 挂载事件系统；命令处理器由 `lib.rs` 的 `invoke_handler` 挂载
-pub fn setup(app: &tauri::App, builder: &Builder<tauri::Wry>) {
-    builder.mount_events(app);
+pub fn setup(
+    app: &tauri::App,
+    builder: &Builder<tauri::Wry>,
+) -> Result<(), tauri_specta::MountEventsError> {
+    builder.mount_events(app)
 }
 
 #[cfg(test)]

@@ -2,7 +2,7 @@ English | [简体中文](../README.md)
 
 # ASR Studio
 
-A local speech-recognition desktop app built on Tauri v2 + SvelteKit 2 + Svelte 5. Recording, models, and recognition all run on-device and work fully offline; the network is only used to fetch models and check for updates.
+A local speech-recognition desktop app built on Tauri v2 + SvelteKit 3 + Svelte 5. Recording, models, and recognition all run on-device and work fully offline; the network is only used to fetch models and check for updates.
 
 ## Screenshots
 
@@ -54,14 +54,14 @@ Directive list on the left (e.g. "delete paragraph" enabled); trigger text, trig
 
 ## Tech stack
 
-- Frontend: SvelteKit 2 (SPA, `adapter-static`) + Svelte 5 (runes) + Tailwind CSS v4 + shadcn-svelte + Paraglide (`en` / `zh-CN`) + tauri-specta generated frontend/backend contract bindings.
-- Backend: Tauri v2 + Rust (edition 2024, toolchain pinned to `1.100.0`); speech via `sherpa-onnx`, recording via `cpal`, pinyin via `pinyin`, key replay via `enigo`.
-- Tooling: `pnpm@12.23.0` (Node `>= 24`); both `pnpm-lock.yaml` and `Cargo.lock` are committed.
+- Frontend: SvelteKit 3 (SPA, `adapter-static`) + Svelte 5 (runes) + Tailwind CSS v4 + shadcn-svelte + Paraglide (`en` / `zh-CN`) + tauri-specta generated frontend/backend contract bindings.
+- Backend: Tauri v2 + Rust (edition 2024, toolchain pinned to `1.100.1`); speech via `sherpa-onnx`, recording via `cpal`, pinyin via `pinyin`, key replay via `enigo`.
+- Tooling: `pnpm@12.29.0` (Node `>= 26`); both `pnpm-lock.yaml` and `Cargo.lock` are committed.
 
 ## Quickstart
 
 ```bash
-# Prereqs: Node >= 24, pnpm@12.23.0, Rust 1.100.0
+# Prereqs: Node >= 26, pnpm@12.29.0, Rust 1.100.1
 # Linux additionally needs system deps (WebKitGTK etc.), see the Dependencies step in .github/workflows/release.yml
 
 pnpm install --frozen-lockfile   # install from lockfiles

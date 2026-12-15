@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { NAV_TABS, resolveNavCurrent, resolveNavTab } from "#libs/navigation/nav-tabs";
+import {
+  NAV_TABS,
+  resolveNavCurrent,
+  resolveNavPath,
+  resolveNavTab,
+} from "#libs/navigation/nav-tabs";
 
 describe("导航标签注册表", () => {
   it("首页固定在最前且路径不重复", () => {
@@ -28,6 +33,12 @@ describe("导航标签注册表", () => {
   it("导航项状态：未登记的路径不选中任何项", () => {
     for (const tab of NAV_TABS) {
       expect(resolveNavCurrent(tab.path, "/unknown")).toBeUndefined();
+    }
+  });
+
+  it("resolve() 使用无前导斜杠的 pathname", () => {
+    for (const tab of NAV_TABS) {
+      expect(resolveNavPath(tab.path)).toBe(tab.path === "/" ? "" : tab.path.slice(1));
     }
   });
 

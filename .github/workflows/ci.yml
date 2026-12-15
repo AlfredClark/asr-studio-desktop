@@ -28,7 +28,7 @@ jobs:
       backend: ${{ steps.filter.outputs.backend }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
 
       - name: Filter
         id: filter
@@ -44,7 +44,6 @@ jobs:
               - 'pnpm-workspace.yaml'
               - 'vite.config.ts'
               - 'vitest.config.ts'
-              - 'svelte.config.ts'
               - 'tsconfig.json'
               - 'tsconfig.node.json'
               - 'tsconfig.aliases.json'
@@ -75,7 +74,7 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
 
       - name: Setup
         uses: pnpm/setup@v3
@@ -108,7 +107,7 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
 
       - name: Dependencies
         run: |
@@ -176,7 +175,7 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
 
       - name: Toolchain
         # toolchain 版本必须与 rust-toolchain.toml 保持一致

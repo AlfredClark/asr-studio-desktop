@@ -19,7 +19,6 @@
     "commitlint.config.ts",
     "eslint.config.ts",
     "lint-staged.config.ts",
-    "svelte.config.ts",
     "vite.config.ts",
     "vitest.config.ts",
     "scripts/**/*.ts",

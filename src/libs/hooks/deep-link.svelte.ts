@@ -83,7 +83,8 @@ export function handleDeepLinkUrl(url: string): void {
     return;
   }
   toast.info(m.deep_link_opened());
-  void goto(resolve(route));
+  const pathname = route === "/" ? "" : route === "/about" ? "about" : "settings";
+  void goto(resolve(pathname));
 }
 
 /** 注册三路深链入口，返回统一的取消订阅；浏览器预览无运行时则抛错，由调用方降级 */

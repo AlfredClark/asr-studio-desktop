@@ -5,7 +5,7 @@
   // 视觉规格沿用 tabs line 变体（h-8 容器 + 3px 内边距 + 下划线压在分隔线上），故列表保持 inline-flex 不改盒模型。
   import { page } from "$app/state";
   import { resolve } from "$app/paths";
-  import { NAV_TABS, resolveNavCurrent } from "#libs/navigation/nav-tabs";
+  import { NAV_TABS, resolveNavCurrent, resolveNavPath } from "#libs/navigation/nav-tabs";
   import { cn } from "#libs/utils/shadcn-svelte";
 
   const pathname = $derived(page.url.pathname);
@@ -21,7 +21,7 @@
       {@const Icon = tab.icon}
       {@const current = resolveNavCurrent(tab.path, pathname)}
       <a
-        href={resolve(tab.path)}
+        href={resolve(resolveNavPath(tab.path))}
         aria-current={current}
         class={cn(
           "relative inline-flex h-[calc(100%_-_1px)] flex-1 items-center justify-center gap-1.5 rounded-md border border-transparent px-2 py-0.5 text-sm font-medium whitespace-nowrap transition-all after:absolute after:inset-x-0 after:bottom-[-5px] after:h-0.5 after:bg-foreground after:transition-opacity hover:text-foreground focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-1 focus-visible:outline-ring [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",

@@ -8,7 +8,7 @@
   import { mergeProps } from "bits-ui";
   import { buttonVariants } from "#components/shadcn-svelte/button";
   import * as Tooltip from "#components/shadcn-svelte/tooltip/index.js";
-  import { NAV_TABS, resolveNavCurrent } from "#libs/navigation/nav-tabs";
+  import { NAV_TABS, resolveNavCurrent, resolveNavPath } from "#libs/navigation/nav-tabs";
   import { cn } from "#libs/utils/shadcn-svelte";
 
   // compact 为 true 时只渲染图标：仪表盘窄屏图标栏使用，标签走 tooltip 展示
@@ -33,7 +33,7 @@
                 compact && "justify-center px-0",
               ),
               "aria-current": current,
-              onclick: () => void goto(resolve(tab.path)),
+              onclick: () => void goto(resolve(resolveNavPath(tab.path))),
             },
             props,
           )}
