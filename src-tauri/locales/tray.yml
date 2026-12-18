@@ -6,3 +6,9 @@ tray:
   quit:
     en: Quit
     zh-CN: 退出应用
+  idle_tooltip:
+    en: ASR Studio
+    zh-CN: ASR Studio
+  recording_tooltip:
+    en: ASR Studio — Recording…
+    zh-CN: ASR Studio — 正在录制…

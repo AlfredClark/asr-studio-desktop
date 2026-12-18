@@ -13,6 +13,9 @@
           mode === "dark" ||
           (mode !== "light" && window.matchMedia("(prefers-color-scheme: dark)").matches);
         const root = document.documentElement;
+        if (location.pathname.replace(/\/+$/, "") === "/indicator") {
+          root.classList.add("indicator-window");
+        }
         if (dark) {
           root.classList.add("dark");
           root.style.colorScheme = "dark";

@@ -8,5 +8,7 @@ use tauri::{Runtime, plugin::Plugin};
 pub fn init<R: Runtime>() -> impl Plugin<R> {
     tauri_plugin_window_state::Builder::default()
         .skip_initial_state("main")
+        // 悬浮指示窗由 indicator worker 管理生命周期与位置，不进入窗口状态快照
+        .with_denylist(&["indicator"])
         .build()
 }

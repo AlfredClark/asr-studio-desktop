@@ -319,6 +319,7 @@ async fn start_external(app: &tauri::AppHandle, model_id: &str) -> anyhow::Resul
     crate::cores::shortcut::set_voice_active(app, true);
     crate::cores::shortcut::set_quick_lexicon_active(app, true);
     crate::cores::shortcut::set_directive_active(app, true);
+    crate::features::indicator::on_service_started(app);
     Ok(())
 }
 
@@ -410,6 +411,7 @@ async fn start_internal(app: &tauri::AppHandle, model_id: &str) -> anyhow::Resul
     crate::cores::shortcut::set_voice_active(app, true);
     crate::cores::shortcut::set_quick_lexicon_active(app, true);
     crate::cores::shortcut::set_directive_active(app, true);
+    crate::features::indicator::on_service_started(app);
     Ok(())
 }
 
@@ -430,6 +432,7 @@ pub fn stop(app: &tauri::AppHandle) {
     crate::cores::shortcut::set_voice_active(app, false);
     crate::cores::shortcut::set_quick_lexicon_active(app, false);
     crate::cores::shortcut::set_directive_active(app, false);
+    crate::features::indicator::on_service_stopped();
 }
 
 /// 按服务运行态对账语音快捷键注册：配置更新（改键 / 清空 / 重置）后由命令层调用，
@@ -741,6 +744,8 @@ async fn transcribe_file_inner(
     )
     .await
     .map_err(|_| busy_or_stopped_error())?;
+    // 识别指示：取得排队锁后进入识别态，guard 在所有退出路径（含错误/取消/超时）恢复空闲
+    let _recognizing = crate::features::indicator::begin_recognizing();
     match take_decode_slot()? {
         DecodeSlot::Internal {
             generation,

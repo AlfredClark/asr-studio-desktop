@@ -1,5 +1,5 @@
 <script lang="ts">
-  // 通用设置分组：界面语言（后端持久化）与三项开关（自启/窗口记忆/更新检查），零 props，直接读写配置 hook。
+  // 通用设置分组：界面语言（后端持久化）与常规开关（自启/窗口记忆/更新检查/托盘），零 props，直接读写配置 hook。
   // 语言切换是“先落盘后端、再重载前端”的两段提交，期间禁用下拉并给出 loading 提示。
   import type { CloseBehavior, Locale } from "#libs/commands/types";
   import { configValue, updateConfig } from "#libs/hooks/config.svelte";

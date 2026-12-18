@@ -5,6 +5,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
 use specta::Type;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU16, Ordering};
 use std::sync::{Mutex, OnceLock};
 use tauri::Runtime;
 use tauri_plugin_store::{Store, StoreExt};
@@ -35,6 +36,22 @@ const KEY_AUTO_START: &str = "auto_start";
 const KEY_REMEMBER_WINDOW: &str = "remember_window";
 /// 自动检查更新在配置文件中的键名
 const KEY_AUTO_CHECK_UPDATE: &str = "auto_check_update";
+/// 录制/识别悬浮指示开关在配置文件中的键名；关闭时隐藏悬浮窗、托盘录制态与窗口内兜底
+const KEY_SHOW_RECORDING_INDICATOR: &str = "show_recording_indicator";
+/// 悬浮指示位置在配置文件中的键名：`top` / `bottom`
+const KEY_INDICATOR_POSITION: &str = "indicator_position";
+/// 悬浮指示间距（逻辑像素）在配置文件中的键名；范围 16..=256，默认 56
+const KEY_INDICATOR_MARGIN: &str = "indicator_margin";
+/// 悬浮指示强调色在配置文件中的键名：`signal_red` / `amber` / `sky` / `emerald` / `violet`
+const KEY_INDICATOR_ACCENT: &str = "indicator_accent";
+/// 悬浮指示背景不透明度（百分比）在配置文件中的键名；范围 70..=100，默认 94
+const KEY_INDICATOR_OPACITY: &str = "indicator_opacity";
+/// 悬浮指示圆角形态在配置文件中的键名：`pill` / `rounded` / `square`
+const KEY_INDICATOR_SHAPE: &str = "indicator_shape";
+/// 悬浮指示主题在配置文件中的键名：`dark` / `light` / `system`
+const KEY_INDICATOR_THEME: &str = "indicator_theme";
+/// 悬浮指示描边开关在配置文件中的键名；默认开启
+const KEY_INDICATOR_BORDER: &str = "indicator_border";
 /// 系统托盘开关在配置文件中的键名
 const KEY_TRAY_ENABLED: &str = "tray_enabled";
 /// 关闭窗口行为在配置文件中的键名
@@ -73,6 +90,345 @@ const KEY_PINYIN_CORRECTION_APPLY_RECOGNITION: &str = "pinyin_correction_apply_r
 const KEY_PINYIN_CORRECTION_APPLY_DIRECTIVE: &str = "pinyin_correction_apply_directive";
 /// 当前配置结构版本：变更字段语义时递增，并在迁移链中补对应升级步骤
 pub const CURRENT_SCHEMA_VERSION: u32 = 2;
+
+/// 悬浮指示间距（逻辑像素）允许的最小值
+pub const INDICATOR_MARGIN_MIN: u16 = 16;
+/// 悬浮指示间距（逻辑像素）允许的最大值
+pub const INDICATOR_MARGIN_MAX: u16 = 256;
+/// 悬浮指示间距默认值（逻辑像素）：保持既有底部 56px 视觉位置
+pub const INDICATOR_MARGIN_DEFAULT: u16 = 56;
+/// 悬浮指示背景不透明度（百分比）允许的最小值：保证深底上的文字与图形对比度
+pub const INDICATOR_OPACITY_MIN: u8 = 70;
+/// 悬浮指示背景不透明度（百分比）允许的最大值
+pub const INDICATOR_OPACITY_MAX: u8 = 100;
+/// 悬浮指示背景不透明度默认值（百分比）：保持既有 94% 石墨底通透感
+pub const INDICATOR_OPACITY_DEFAULT: u8 = 94;
+
+/// 录制指示开关的运行时缓存：worker 高频读取不查 store；`apply_runtime_effects` 同步更新
+static SHOW_RECORDING_INDICATOR_CACHE: AtomicBool = AtomicBool::new(true);
+/// 悬浮指示位置运行时缓存：0 上方 / 1 下方
+static INDICATOR_POSITION_CACHE: AtomicU8 = AtomicU8::new(IndicatorPosition::Bottom.as_u8());
+/// 悬浮指示间距运行时缓存（逻辑像素，已夹紧到合法范围）
+static INDICATOR_MARGIN_CACHE: AtomicU16 = AtomicU16::new(INDICATOR_MARGIN_DEFAULT);
+/// 悬浮指示强调色运行时缓存
+static INDICATOR_ACCENT_CACHE: AtomicU8 = AtomicU8::new(IndicatorAccent::SignalRed.as_u8());
+/// 悬浮指示背景不透明度运行时缓存（百分比，已夹紧到合法范围）
+static INDICATOR_OPACITY_CACHE: AtomicU8 = AtomicU8::new(INDICATOR_OPACITY_DEFAULT);
+/// 悬浮指示圆角形态运行时缓存
+static INDICATOR_SHAPE_CACHE: AtomicU8 = AtomicU8::new(IndicatorShape::Pill.as_u8());
+/// 悬浮指示主题运行时缓存
+static INDICATOR_THEME_CACHE: AtomicU8 = AtomicU8::new(IndicatorTheme::Dark.as_u8());
+/// 悬浮指示描边开关运行时缓存
+static INDICATOR_BORDER_CACHE: AtomicBool = AtomicBool::new(true);
+
+/// 读取录制指示开关的运行时缓存（无 store 访问）
+pub fn show_recording_indicator_cached() -> bool {
+    SHOW_RECORDING_INDICATOR_CACHE.load(Ordering::Relaxed)
+}
+
+/// 同步录制指示开关的运行时缓存；启动时由 indicator 按持久化值初始化，更新走 `apply_runtime_effects`
+pub fn set_show_recording_indicator_cached(enabled: bool) {
+    SHOW_RECORDING_INDICATOR_CACHE.store(enabled, Ordering::Relaxed);
+}
+
+/// 读取悬浮指示位置运行时缓存（无 store 访问）
+pub fn indicator_position_cached() -> IndicatorPosition {
+    IndicatorPosition::from_u8(INDICATOR_POSITION_CACHE.load(Ordering::Relaxed))
+}
+
+/// 同步悬浮指示位置运行时缓存
+pub fn set_indicator_position_cached(position: IndicatorPosition) {
+    INDICATOR_POSITION_CACHE.store(position.as_u8(), Ordering::Relaxed);
+}
+
+/// 读取悬浮指示间距运行时缓存（逻辑像素，合法范围 16..=256）
+pub fn indicator_margin_cached() -> u16 {
+    INDICATOR_MARGIN_CACHE.load(Ordering::Relaxed)
+}
+
+/// 同步悬浮指示间距运行时缓存；写入前夹紧到合法范围，避免异常值进入布局计算
+pub fn set_indicator_margin_cached(margin: u16) {
+    INDICATOR_MARGIN_CACHE.store(clamp_indicator_margin(margin), Ordering::Relaxed);
+}
+
+/// 读取悬浮指示强调色运行时缓存（无 store 访问）
+pub fn indicator_accent_cached() -> IndicatorAccent {
+    IndicatorAccent::from_u8(INDICATOR_ACCENT_CACHE.load(Ordering::Relaxed))
+}
+
+/// 同步悬浮指示强调色运行时缓存
+pub fn set_indicator_accent_cached(accent: IndicatorAccent) {
+    INDICATOR_ACCENT_CACHE.store(accent.as_u8(), Ordering::Relaxed);
+}
+
+/// 读取悬浮指示背景不透明度运行时缓存（百分比，合法范围 70..=100）
+pub fn indicator_opacity_cached() -> u8 {
+    INDICATOR_OPACITY_CACHE.load(Ordering::Relaxed)
+}
+
+/// 同步悬浮指示背景不透明度运行时缓存；写入前夹紧到合法范围
+pub fn set_indicator_opacity_cached(opacity: u8) {
+    INDICATOR_OPACITY_CACHE.store(clamp_indicator_opacity(opacity), Ordering::Relaxed);
+}
+
+/// 读取悬浮指示圆角形态运行时缓存（无 store 访问）
+pub fn indicator_shape_cached() -> IndicatorShape {
+    IndicatorShape::from_u8(INDICATOR_SHAPE_CACHE.load(Ordering::Relaxed))
+}
+
+/// 同步悬浮指示圆角形态运行时缓存
+pub fn set_indicator_shape_cached(shape: IndicatorShape) {
+    INDICATOR_SHAPE_CACHE.store(shape.as_u8(), Ordering::Relaxed);
+}
+
+/// 读取悬浮指示主题运行时缓存（无 store 访问）
+pub fn indicator_theme_cached() -> IndicatorTheme {
+    IndicatorTheme::from_u8(INDICATOR_THEME_CACHE.load(Ordering::Relaxed))
+}
+
+/// 同步悬浮指示主题运行时缓存
+pub fn set_indicator_theme_cached(theme: IndicatorTheme) {
+    INDICATOR_THEME_CACHE.store(theme.as_u8(), Ordering::Relaxed);
+}
+
+/// 读取悬浮指示描边开关运行时缓存（无 store 访问）
+pub fn indicator_border_cached() -> bool {
+    INDICATOR_BORDER_CACHE.load(Ordering::Relaxed)
+}
+
+/// 同步悬浮指示描边开关运行时缓存
+pub fn set_indicator_border_cached(border: bool) {
+    INDICATOR_BORDER_CACHE.store(border, Ordering::Relaxed);
+}
+
+/// 把间距夹紧到 `INDICATOR_MARGIN_MIN..=INDICATOR_MARGIN_MAX`
+fn clamp_indicator_margin(margin: u16) -> u16 {
+    margin.clamp(INDICATOR_MARGIN_MIN, INDICATOR_MARGIN_MAX)
+}
+
+/// 把背景不透明度夹紧到 `INDICATOR_OPACITY_MIN..=INDICATOR_OPACITY_MAX`
+fn clamp_indicator_opacity(opacity: u8) -> u8 {
+    opacity.clamp(INDICATOR_OPACITY_MIN, INDICATOR_OPACITY_MAX)
+}
+
+/// 悬浮指示位置：落盘值为 `snake_case`，未知值回落下方（默认）
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum IndicatorPosition {
+    /// 屏幕工作区上方
+    Top,
+    /// 屏幕工作区下方（默认）
+    #[default]
+    Bottom,
+}
+
+impl IndicatorPosition {
+    /// 取对应的落盘标签，与 `serde` 值一致，前后端契约共用
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Top => "top",
+            Self::Bottom => "bottom",
+        }
+    }
+
+    /// 运行时缓存编码：0 上方 / 1 下方
+    const fn as_u8(self) -> u8 {
+        match self {
+            Self::Top => 0,
+            Self::Bottom => 1,
+        }
+    }
+
+    /// 从缓存编码恢复；未知值回落下方
+    const fn from_u8(value: u8) -> Self {
+        if value == 0 { Self::Top } else { Self::Bottom }
+    }
+
+    /// 容错解析位置标签：未知或空标签一律回落下方
+    pub fn parse(raw: &str) -> Self {
+        match raw.trim() {
+            "top" => Self::Top,
+            _ => Self::default(),
+        }
+    }
+}
+
+/// 悬浮指示强调色：落盘值为 `snake_case`，未知值回落信号红（默认）
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum IndicatorAccent {
+    /// Signal Red：默认，与应用指示语义一致
+    #[default]
+    SignalRed,
+    /// 琥珀
+    Amber,
+    /// 天蓝
+    Sky,
+    /// 翡翠
+    Emerald,
+    /// 紫罗兰
+    Violet,
+}
+
+impl IndicatorAccent {
+    /// 取对应的落盘标签，与 `serde` 值一致，前后端契约共用
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::SignalRed => "signal_red",
+            Self::Amber => "amber",
+            Self::Sky => "sky",
+            Self::Emerald => "emerald",
+            Self::Violet => "violet",
+        }
+    }
+
+    /// 运行时缓存编码
+    const fn as_u8(self) -> u8 {
+        match self {
+            Self::SignalRed => 0,
+            Self::Amber => 1,
+            Self::Sky => 2,
+            Self::Emerald => 3,
+            Self::Violet => 4,
+        }
+    }
+
+    /// 从缓存编码恢复；未知值回落默认
+    const fn from_u8(value: u8) -> Self {
+        match value {
+            1 => Self::Amber,
+            2 => Self::Sky,
+            3 => Self::Emerald,
+            4 => Self::Violet,
+            _ => Self::SignalRed,
+        }
+    }
+
+    /// 容错解析强调色标签：未知或空标签一律回落信号红
+    pub fn parse(raw: &str) -> Self {
+        match raw.trim() {
+            "amber" => Self::Amber,
+            "sky" => Self::Sky,
+            "emerald" => Self::Emerald,
+            "violet" => Self::Violet,
+            _ => Self::default(),
+        }
+    }
+}
+
+/// 悬浮指示圆角形态：落盘值为 `snake_case`，未知值回落胶囊（默认）
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum IndicatorShape {
+    /// 胶囊圆角（默认）
+    #[default]
+    Pill,
+    /// 12px 圆角矩形
+    Rounded,
+    /// 直角矩形
+    Square,
+}
+
+impl IndicatorShape {
+    /// 取对应的落盘标签，与 `serde` 值一致，前后端契约共用
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Pill => "pill",
+            Self::Rounded => "rounded",
+            Self::Square => "square",
+        }
+    }
+
+    /// 运行时缓存编码
+    const fn as_u8(self) -> u8 {
+        match self {
+            Self::Pill => 0,
+            Self::Rounded => 1,
+            Self::Square => 2,
+        }
+    }
+
+    /// 从缓存编码恢复；未知值回落默认
+    const fn from_u8(value: u8) -> Self {
+        match value {
+            1 => Self::Rounded,
+            2 => Self::Square,
+            _ => Self::Pill,
+        }
+    }
+
+    /// 容错解析圆角形态标签：未知或空标签一律回落胶囊
+    pub fn parse(raw: &str) -> Self {
+        match raw.trim() {
+            "rounded" => Self::Rounded,
+            "square" => Self::Square,
+            _ => Self::default(),
+        }
+    }
+}
+
+/// 悬浮指示主题：落盘值为 `snake_case`，未知值回落深色（默认）
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum IndicatorTheme {
+    /// 深色石墨底（默认），沿用固定 HUD 外观
+    #[default]
+    Dark,
+    /// 浅色底，适合明亮桌面背景
+    Light,
+    /// 跟随系统深浅（前端按 `prefers-color-scheme` 解析）
+    System,
+}
+
+impl IndicatorTheme {
+    /// 取对应的落盘标签，与 `serde` 值一致，前后端契约共用
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Dark => "dark",
+            Self::Light => "light",
+            Self::System => "system",
+        }
+    }
+
+    /// 运行时缓存编码
+    const fn as_u8(self) -> u8 {
+        match self {
+            Self::Dark => 0,
+            Self::Light => 1,
+            Self::System => 2,
+        }
+    }
+
+    /// 从缓存编码恢复；未知值回落默认
+    const fn from_u8(value: u8) -> Self {
+        match value {
+            1 => Self::Light,
+            2 => Self::System,
+            _ => Self::Dark,
+        }
+    }
+
+    /// 容错解析主题标签：未知或空标签一律回落深色
+    pub fn parse(raw: &str) -> Self {
+        match raw.trim() {
+            "light" => Self::Light,
+            "system" => Self::System,
+            _ => Self::default(),
+        }
+    }
+}
+
+/// 启动时把悬浮指示相关持久化配置一次性写入运行时缓存（仅 indicator 初始化调用）
+pub fn seed_indicator_cache(app: &tauri::AppHandle) {
+    set_show_recording_indicator_cached(load_show_recording_indicator(app));
+    set_indicator_position_cached(load_indicator_position(app));
+    set_indicator_margin_cached(load_indicator_margin(app));
+    set_indicator_accent_cached(load_indicator_accent(app));
+    set_indicator_opacity_cached(load_indicator_opacity(app));
+    set_indicator_shape_cached(load_indicator_shape(app));
+    set_indicator_theme_cached(load_indicator_theme(app));
+    set_indicator_border_cached(load_indicator_border(app));
+}
 
 /// 关闭窗口行为：落盘值为 `snake_case` 字符串，未知一律回落弹窗提示
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, Type)]
@@ -343,6 +699,62 @@ pub struct Config {
     #[serde(default = "default_tray_enabled", deserialize_with = "de_tray_enabled")]
     #[specta(type = bool)]
     pub tray_enabled: bool,
+    /// 录制/识别悬浮指示开关：缺失或类型不符时回落默认值（`true`），绝不让整包解析失败
+    #[serde(
+        default = "default_show_recording_indicator",
+        deserialize_with = "de_show_recording_indicator"
+    )]
+    #[specta(type = bool)]
+    pub show_recording_indicator: bool,
+    /// 悬浮指示位置：上方/下方，缺失或无法识别回落下方
+    #[serde(
+        default = "default_indicator_position",
+        deserialize_with = "de_indicator_position"
+    )]
+    #[specta(type = IndicatorPosition)]
+    pub indicator_position: IndicatorPosition,
+    /// 悬浮指示间距（逻辑像素，16..=256）：缺失、类型不符回落默认，越界数值夹紧到范围
+    #[serde(
+        default = "default_indicator_margin",
+        deserialize_with = "de_indicator_margin"
+    )]
+    #[specta(type = u16)]
+    pub indicator_margin: u16,
+    /// 悬浮指示强调色：缺失、类型不符或未知标签回落信号红
+    #[serde(
+        default = "default_indicator_accent",
+        deserialize_with = "de_indicator_accent"
+    )]
+    #[specta(type = IndicatorAccent)]
+    pub indicator_accent: IndicatorAccent,
+    /// 悬浮指示背景不透明度（百分比，70..=100）：缺失、类型不符回落默认，越界数值夹紧
+    #[serde(
+        default = "default_indicator_opacity",
+        deserialize_with = "de_indicator_opacity"
+    )]
+    #[specta(type = u8)]
+    pub indicator_opacity: u8,
+    /// 悬浮指示圆角形态：缺失、类型不符或未知标签回落胶囊
+    #[serde(
+        default = "default_indicator_shape",
+        deserialize_with = "de_indicator_shape"
+    )]
+    #[specta(type = IndicatorShape)]
+    pub indicator_shape: IndicatorShape,
+    /// 悬浮指示主题：缺失、类型不符或未知标签回落深色
+    #[serde(
+        default = "default_indicator_theme",
+        deserialize_with = "de_indicator_theme"
+    )]
+    #[specta(type = IndicatorTheme)]
+    pub indicator_theme: IndicatorTheme,
+    /// 悬浮指示描边开关：缺失或类型不符回落开启（`true`）
+    #[serde(
+        default = "default_indicator_border",
+        deserialize_with = "de_indicator_border"
+    )]
+    #[specta(type = bool)]
+    pub indicator_border: bool,
     /// 关闭窗口行为：缺失、类型不符或无法识别时回落弹窗提示，绝不让整包解析失败
     #[serde(deserialize_with = "de_close_behavior")]
     #[specta(type = CloseBehavior)]
@@ -453,6 +865,14 @@ impl Default for Config {
             remember_window: false,
             auto_check_update: false,
             tray_enabled: default_tray_enabled(),
+            show_recording_indicator: default_show_recording_indicator(),
+            indicator_position: default_indicator_position(),
+            indicator_margin: default_indicator_margin(),
+            indicator_accent: default_indicator_accent(),
+            indicator_opacity: default_indicator_opacity(),
+            indicator_shape: default_indicator_shape(),
+            indicator_theme: default_indicator_theme(),
+            indicator_border: default_indicator_border(),
             close_behavior: CloseBehavior::default(),
             shortcut_quick_open: String::new(),
             shortcut_voice: String::new(),
@@ -495,6 +915,46 @@ const fn default_tray_enabled() -> bool {
     true
 }
 
+/// 录制/识别悬浮指示开关的默认值：开箱即显示指示
+const fn default_show_recording_indicator() -> bool {
+    true
+}
+
+/// 录制/识别悬浮指示位置的默认值：下方
+const fn default_indicator_position() -> IndicatorPosition {
+    IndicatorPosition::Bottom
+}
+
+/// 录制/识别悬浮指示间距的默认值：56 逻辑像素
+const fn default_indicator_margin() -> u16 {
+    INDICATOR_MARGIN_DEFAULT
+}
+
+/// 录制/识别悬浮指示强调色的默认值：Signal Red
+const fn default_indicator_accent() -> IndicatorAccent {
+    IndicatorAccent::SignalRed
+}
+
+/// 录制/识别悬浮指示背景不透明度的默认值：94%
+const fn default_indicator_opacity() -> u8 {
+    INDICATOR_OPACITY_DEFAULT
+}
+
+/// 录制/识别悬浮指示圆角形态的默认值：胶囊
+const fn default_indicator_shape() -> IndicatorShape {
+    IndicatorShape::Pill
+}
+
+/// 录制/识别悬浮指示主题的默认值：深色
+const fn default_indicator_theme() -> IndicatorTheme {
+    IndicatorTheme::Dark
+}
+
+/// 录制/识别悬浮指示描边开关的默认值：开启
+const fn default_indicator_border() -> bool {
+    true
+}
+
 /// 快捷词库目标分组的默认值：全局分组（恒存在，无需校验）
 fn default_quick_lexicon_group() -> String {
     crate::cores::lexicon::GLOBAL_GROUP_ID.to_owned()
@@ -514,6 +974,22 @@ pub struct ConfigPatch {
     pub auto_check_update: Option<bool>,
     /// 系统托盘开关
     pub tray_enabled: Option<bool>,
+    /// 录制/识别悬浮指示开关
+    pub show_recording_indicator: Option<bool>,
+    /// 悬浮指示位置（上方 / 下方）
+    pub indicator_position: Option<IndicatorPosition>,
+    /// 悬浮指示间距（逻辑像素，写入时夹紧到 16..=256）
+    pub indicator_margin: Option<u16>,
+    /// 悬浮指示强调色（信号红 / 琥珀 / 天蓝 / 翡翠 / 紫罗兰）
+    pub indicator_accent: Option<IndicatorAccent>,
+    /// 悬浮指示背景不透明度（百分比，写入时夹紧到 70..=100）
+    pub indicator_opacity: Option<u8>,
+    /// 悬浮指示圆角形态（胶囊 / 圆角 / 直角）
+    pub indicator_shape: Option<IndicatorShape>,
+    /// 悬浮指示主题（深色 / 浅色 / 跟随系统）
+    pub indicator_theme: Option<IndicatorTheme>,
+    /// 悬浮指示描边开关
+    pub indicator_border: Option<bool>,
     /// 关闭窗口行为
     pub close_behavior: Option<CloseBehavior>,
     /// 快速打开应用的全局快捷键；空字符串表示禁用
@@ -704,6 +1180,132 @@ where
 {
     let value = Value::deserialize(deserializer)?;
     Ok(value.as_bool().unwrap_or(default_tray_enabled()))
+}
+
+/// 容错解析录制/识别悬浮指示开关：经 `serde_json::Value` 中转，非布尔值一律回落默认值（`true`）
+fn de_show_recording_indicator<'de, D>(deserializer: D) -> Result<bool, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let value = Value::deserialize(deserializer)?;
+    Ok(value
+        .as_bool()
+        .unwrap_or(default_show_recording_indicator()))
+}
+
+/// 容错解析悬浮指示位置：经 `serde_json::Value` 中转，非字符串或未知标签回落下方
+fn de_indicator_position<'de, D>(deserializer: D) -> Result<IndicatorPosition, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let value = Value::deserialize(deserializer)?;
+    Ok(parse_indicator_position(Some(&value)))
+}
+
+/// 悬浮指示位置的唯一转换口径：缺失、非字符串或未知标签回落下方
+fn parse_indicator_position(value: Option<&Value>) -> IndicatorPosition {
+    value
+        .and_then(Value::as_str)
+        .map_or_else(IndicatorPosition::default, IndicatorPosition::parse)
+}
+
+/// 容错解析悬浮指示间距：经 `serde_json::Value` 中转，数值夹紧到合法范围，其余回落默认
+fn de_indicator_margin<'de, D>(deserializer: D) -> Result<u16, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let value = Value::deserialize(deserializer)?;
+    Ok(parse_indicator_margin(Some(&value)))
+}
+
+/// 悬浮指示间距的唯一转换口径：缺键/非数字回落默认；数值夹紧到 16..=256
+fn parse_indicator_margin(value: Option<&Value>) -> u16 {
+    let Some(raw) = value.and_then(Value::as_u64) else {
+        return default_indicator_margin();
+    };
+    let clamped = raw.clamp(
+        u64::from(INDICATOR_MARGIN_MIN),
+        u64::from(INDICATOR_MARGIN_MAX),
+    );
+    u16::try_from(clamped).unwrap_or_else(|_| default_indicator_margin())
+}
+
+/// 容错解析悬浮指示强调色：经 `serde_json::Value` 中转，非字符串或未知标签回落信号红
+fn de_indicator_accent<'de, D>(deserializer: D) -> Result<IndicatorAccent, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let value = Value::deserialize(deserializer)?;
+    Ok(parse_indicator_accent(Some(&value)))
+}
+
+/// 悬浮指示强调色的唯一转换口径：缺失、非字符串或未知标签回落信号红
+fn parse_indicator_accent(value: Option<&Value>) -> IndicatorAccent {
+    value
+        .and_then(Value::as_str)
+        .map_or_else(IndicatorAccent::default, IndicatorAccent::parse)
+}
+
+/// 容错解析悬浮指示背景不透明度：经 `serde_json::Value` 中转，数值夹紧到 70..=100，其余回落默认
+fn de_indicator_opacity<'de, D>(deserializer: D) -> Result<u8, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let value = Value::deserialize(deserializer)?;
+    Ok(parse_indicator_opacity(Some(&value)))
+}
+
+/// 悬浮指示背景不透明度的唯一转换口径：缺键/非数字回落默认；数值夹紧到 70..=100
+fn parse_indicator_opacity(value: Option<&Value>) -> u8 {
+    let Some(raw) = value.and_then(Value::as_u64) else {
+        return default_indicator_opacity();
+    };
+    let clamped = raw.clamp(
+        u64::from(INDICATOR_OPACITY_MIN),
+        u64::from(INDICATOR_OPACITY_MAX),
+    );
+    u8::try_from(clamped).unwrap_or_else(|_| default_indicator_opacity())
+}
+
+/// 容错解析悬浮指示圆角形态：经 `serde_json::Value` 中转，非字符串或未知标签回落胶囊
+fn de_indicator_shape<'de, D>(deserializer: D) -> Result<IndicatorShape, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let value = Value::deserialize(deserializer)?;
+    Ok(parse_indicator_shape(Some(&value)))
+}
+
+/// 悬浮指示圆角形态的唯一转换口径：缺失、非字符串或未知标签回落胶囊
+fn parse_indicator_shape(value: Option<&Value>) -> IndicatorShape {
+    value
+        .and_then(Value::as_str)
+        .map_or_else(IndicatorShape::default, IndicatorShape::parse)
+}
+
+/// 容错解析悬浮指示主题：经 `serde_json::Value` 中转，非字符串或未知标签回落深色
+fn de_indicator_theme<'de, D>(deserializer: D) -> Result<IndicatorTheme, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let value = Value::deserialize(deserializer)?;
+    Ok(parse_indicator_theme(Some(&value)))
+}
+
+/// 悬浮指示主题的唯一转换口径：缺失、非字符串或未知标签回落深色
+fn parse_indicator_theme(value: Option<&Value>) -> IndicatorTheme {
+    value
+        .and_then(Value::as_str)
+        .map_or_else(IndicatorTheme::default, IndicatorTheme::parse)
+}
+
+/// 容错解析悬浮指示描边开关：经 `serde_json::Value` 中转，非布尔值回落开启（`true`）
+fn de_indicator_border<'de, D>(deserializer: D) -> Result<bool, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let value = Value::deserialize(deserializer)?;
+    Ok(value.as_bool().unwrap_or(default_indicator_border()))
 }
 
 /// 容错解析关闭窗口行为：经 `serde_json::Value` 中转，非字符串或未知标签一律回落默认值
@@ -1025,6 +1627,14 @@ pub fn load_config(app: &tauri::AppHandle) -> Config {
         remember_window: load_remember_window(app),
         auto_check_update: load_auto_check_update(app),
         tray_enabled: load_tray_enabled(app),
+        show_recording_indicator: load_show_recording_indicator(app),
+        indicator_position: load_indicator_position(app),
+        indicator_margin: load_indicator_margin(app),
+        indicator_accent: load_indicator_accent(app),
+        indicator_opacity: load_indicator_opacity(app),
+        indicator_shape: load_indicator_shape(app),
+        indicator_theme: load_indicator_theme(app),
+        indicator_border: load_indicator_border(app),
         close_behavior: load_close_behavior(app),
         shortcut_quick_open: load_shortcut_quick_open(app),
         shortcut_voice: load_shortcut_voice(app),
@@ -1090,6 +1700,50 @@ fn load_tray_enabled(app: &tauri::AppHandle) -> bool {
     read_key(app, KEY_TRAY_ENABLED)
         .and_then(|value| value.as_bool())
         .unwrap_or(default_tray_enabled())
+}
+
+/// 读取持久化的录制/识别悬浮指示开关；未设置或类型不符时回落默认值（`true`）
+pub fn load_show_recording_indicator(app: &tauri::AppHandle) -> bool {
+    read_key(app, KEY_SHOW_RECORDING_INDICATOR)
+        .and_then(|value| value.as_bool())
+        .unwrap_or(default_show_recording_indicator())
+}
+
+/// 读取持久化的悬浮指示位置；未设置、类型不符或未知标签回落下方
+pub fn load_indicator_position(app: &tauri::AppHandle) -> IndicatorPosition {
+    parse_indicator_position(read_key(app, KEY_INDICATOR_POSITION).as_ref())
+}
+
+/// 读取持久化的悬浮指示间距；未设置或类型不符回落默认，数值夹紧到 16..=256
+pub fn load_indicator_margin(app: &tauri::AppHandle) -> u16 {
+    parse_indicator_margin(read_key(app, KEY_INDICATOR_MARGIN).as_ref())
+}
+
+/// 读取持久化的悬浮指示强调色；未设置、类型不符或未知标签回落信号红
+pub fn load_indicator_accent(app: &tauri::AppHandle) -> IndicatorAccent {
+    parse_indicator_accent(read_key(app, KEY_INDICATOR_ACCENT).as_ref())
+}
+
+/// 读取持久化的悬浮指示背景不透明度；未设置或类型不符回落默认，数值夹紧到 70..=100
+pub fn load_indicator_opacity(app: &tauri::AppHandle) -> u8 {
+    parse_indicator_opacity(read_key(app, KEY_INDICATOR_OPACITY).as_ref())
+}
+
+/// 读取持久化的悬浮指示圆角形态；未设置、类型不符或未知标签回落胶囊
+pub fn load_indicator_shape(app: &tauri::AppHandle) -> IndicatorShape {
+    parse_indicator_shape(read_key(app, KEY_INDICATOR_SHAPE).as_ref())
+}
+
+/// 读取持久化的悬浮指示主题；未设置、类型不符或未知标签回落深色
+pub fn load_indicator_theme(app: &tauri::AppHandle) -> IndicatorTheme {
+    parse_indicator_theme(read_key(app, KEY_INDICATOR_THEME).as_ref())
+}
+
+/// 读取持久化的悬浮指示描边开关；未设置或类型不符回落开启（`true`）
+pub fn load_indicator_border(app: &tauri::AppHandle) -> bool {
+    read_key(app, KEY_INDICATOR_BORDER)
+        .and_then(|value| value.as_bool())
+        .unwrap_or(default_indicator_border())
 }
 
 /// 读取持久化的关闭窗口行为；未设置、类型不符或无法识别时回落弹窗提示
@@ -1337,6 +1991,12 @@ fn coerce_patch(before: &Config, patch: &ConfigPatch) -> ConfigPatch {
     if !tray_enabled && behavior == CloseBehavior::MinimizeToTray {
         coerced.close_behavior = Some(CloseBehavior::Prompt);
     }
+    if let Some(margin) = patch.indicator_margin {
+        coerced.indicator_margin = Some(clamp_indicator_margin(margin));
+    }
+    if let Some(opacity) = patch.indicator_opacity {
+        coerced.indicator_opacity = Some(clamp_indicator_opacity(opacity));
+    }
     coerced
 }
 
@@ -1409,6 +2069,14 @@ fn reset_patch() -> ConfigPatch {
         remember_window: Some(false),
         auto_check_update: Some(false),
         tray_enabled: Some(default_tray_enabled()),
+        show_recording_indicator: Some(default_show_recording_indicator()),
+        indicator_position: Some(default_indicator_position()),
+        indicator_margin: Some(default_indicator_margin()),
+        indicator_accent: Some(default_indicator_accent()),
+        indicator_opacity: Some(default_indicator_opacity()),
+        indicator_shape: Some(default_indicator_shape()),
+        indicator_theme: Some(default_indicator_theme()),
+        indicator_border: Some(default_indicator_border()),
         close_behavior: Some(CloseBehavior::default()),
         shortcut_quick_open: Some(String::new()),
         shortcut_voice: Some(String::new()),
@@ -1449,6 +2117,14 @@ fn save_locale(app: &tauri::AppHandle, locale: Locale) -> anyhow::Result<()> {
 
 /// 写后副作用：仅对发生变化的字段生效，避免无谓的全局状态切换
 fn apply_runtime_effects(app: &tauri::AppHandle, before: &Config, after: &Config) {
+    set_show_recording_indicator_cached(after.show_recording_indicator);
+    set_indicator_position_cached(after.indicator_position);
+    set_indicator_margin_cached(after.indicator_margin);
+    set_indicator_accent_cached(after.indicator_accent);
+    set_indicator_opacity_cached(after.indicator_opacity);
+    set_indicator_shape_cached(after.indicator_shape);
+    set_indicator_theme_cached(after.indicator_theme);
+    set_indicator_border_cached(after.indicator_border);
     if needs_locale_apply(before, after) {
         apply_locale(after.locale);
         // 托盘菜单文案跟随界面语言，运行时重建（托盘不存在时内部跳过）
@@ -1503,9 +2179,7 @@ fn write_entries(patch: &ConfigPatch) -> Vec<(&'static str, Value)> {
     if let Some(auto_check_update) = patch.auto_check_update {
         entries.push((KEY_AUTO_CHECK_UPDATE, Value::from(auto_check_update)));
     }
-    if let Some(tray_enabled) = patch.tray_enabled {
-        entries.push((KEY_TRAY_ENABLED, Value::from(tray_enabled)));
-    }
+    entries.extend(write_tray_entries(patch));
     if let Some(close_behavior) = patch.close_behavior {
         entries.push((KEY_CLOSE_BEHAVIOR, Value::from(close_behavior.as_str())));
     }
@@ -1587,6 +2261,51 @@ fn write_entries(patch: &ConfigPatch) -> Vec<(&'static str, Value)> {
     entries.extend(write_pinyin_correction_entries(patch));
     entries.extend(write_asr_service_entries(patch));
     entries.push((KEY_SCHEMA_VERSION, Value::from(CURRENT_SCHEMA_VERSION)));
+    entries
+}
+
+/// 托盘与录制指示（开关/位置/间距/样式）补丁对应的待写键值对：`write_entries` 的子清单，保持主清单在行数门禁内
+fn write_tray_entries(patch: &ConfigPatch) -> Vec<(&'static str, Value)> {
+    let mut entries = Vec::new();
+    if let Some(tray_enabled) = patch.tray_enabled {
+        entries.push((KEY_TRAY_ENABLED, Value::from(tray_enabled)));
+    }
+    if let Some(show_recording_indicator) = patch.show_recording_indicator {
+        entries.push((
+            KEY_SHOW_RECORDING_INDICATOR,
+            Value::from(show_recording_indicator),
+        ));
+    }
+    if let Some(indicator_position) = patch.indicator_position {
+        entries.push((
+            KEY_INDICATOR_POSITION,
+            Value::from(indicator_position.as_str()),
+        ));
+    }
+    if let Some(indicator_margin) = patch.indicator_margin {
+        entries.push((
+            KEY_INDICATOR_MARGIN,
+            Value::from(clamp_indicator_margin(indicator_margin)),
+        ));
+    }
+    if let Some(indicator_accent) = patch.indicator_accent {
+        entries.push((KEY_INDICATOR_ACCENT, Value::from(indicator_accent.as_str())));
+    }
+    if let Some(indicator_opacity) = patch.indicator_opacity {
+        entries.push((
+            KEY_INDICATOR_OPACITY,
+            Value::from(clamp_indicator_opacity(indicator_opacity)),
+        ));
+    }
+    if let Some(indicator_shape) = patch.indicator_shape {
+        entries.push((KEY_INDICATOR_SHAPE, Value::from(indicator_shape.as_str())));
+    }
+    if let Some(indicator_theme) = patch.indicator_theme {
+        entries.push((KEY_INDICATOR_THEME, Value::from(indicator_theme.as_str())));
+    }
+    if let Some(indicator_border) = patch.indicator_border {
+        entries.push((KEY_INDICATOR_BORDER, Value::from(indicator_border)));
+    }
     entries
 }
 
@@ -1842,6 +2561,11 @@ mod tests {
         assert_eq!(config.service_port, 6006);
         assert_eq!(config.service_threads, 0);
         assert_eq!(config.service_provider, ServiceProvider::Cpu);
+        assert_eq!(config.indicator_accent, IndicatorAccent::SignalRed);
+        assert_eq!(config.indicator_opacity, INDICATOR_OPACITY_DEFAULT);
+        assert_eq!(config.indicator_shape, IndicatorShape::Pill);
+        assert_eq!(config.indicator_theme, IndicatorTheme::Dark);
+        assert!(config.indicator_border);
         assert_eq!(config.schema_version, 0);
     }
 
@@ -1853,6 +2577,14 @@ mod tests {
             remember_window: true,
             auto_check_update: true,
             tray_enabled: false,
+            show_recording_indicator: false,
+            indicator_position: IndicatorPosition::Top,
+            indicator_margin: 120,
+            indicator_accent: IndicatorAccent::Violet,
+            indicator_opacity: 82,
+            indicator_shape: IndicatorShape::Rounded,
+            indicator_theme: IndicatorTheme::System,
+            indicator_border: false,
             close_behavior: CloseBehavior::MinimizeToTray,
             shortcut_quick_open: String::from("Ctrl+Shift+O"),
             shortcut_voice: String::from("Ctrl+Alt+V"),
@@ -1884,7 +2616,7 @@ mod tests {
         let raw = serde_json::to_value(&config).expect("config serializes");
         assert_eq!(
             raw,
-            json!({ "locale": "zh-CN", "auto_start": true, "remember_window": true, "auto_check_update": true, "tray_enabled": false, "close_behavior": "minimize_to_tray", "shortcut_quick_open": "Ctrl+Shift+O", "shortcut_voice": "Ctrl+Alt+V", "shortcut_quick_lexicon": "Ctrl+Alt+Q", "shortcut_directive": "Ctrl+Alt+D", "quick_lexicon_group": "g-work", "shortcut_output": "paste", "shortcut_paste_restore": true, "shortcut_paste_shortcut": "ctrl_shift_v", "custom_model_dirs": { "sense-voice-int8": "/models/custom" }, "active_lexicon_groups": ["work", "dialect"], "strip_trailing_punct": "，。！", "number_conversion": "chinese_upper", "pinyin_correction_enabled": true, "pinyin_correction_rules": ["z_zh", "n_l"], "pinyin_correction_apply_recognition": true, "pinyin_correction_apply_directive": false, "asr_language": "auto", "service_mode": "external", "service_server_path": "/opt/sherpa-onnx/bin/server", "service_port": 7006, "service_threads": 4, "service_provider": "cuda", "schema_version": 2 })
+            json!({ "locale": "zh-CN", "auto_start": true, "remember_window": true, "auto_check_update": true, "tray_enabled": false, "show_recording_indicator": false, "indicator_position": "top", "indicator_margin": 120, "indicator_accent": "violet", "indicator_opacity": 82, "indicator_shape": "rounded", "indicator_theme": "system", "indicator_border": false, "close_behavior": "minimize_to_tray", "shortcut_quick_open": "Ctrl+Shift+O", "shortcut_voice": "Ctrl+Alt+V", "shortcut_quick_lexicon": "Ctrl+Alt+Q", "shortcut_directive": "Ctrl+Alt+D", "quick_lexicon_group": "g-work", "shortcut_output": "paste", "shortcut_paste_restore": true, "shortcut_paste_shortcut": "ctrl_shift_v", "custom_model_dirs": { "sense-voice-int8": "/models/custom" }, "active_lexicon_groups": ["work", "dialect"], "strip_trailing_punct": "，。！", "number_conversion": "chinese_upper", "pinyin_correction_enabled": true, "pinyin_correction_rules": ["z_zh", "n_l"], "pinyin_correction_apply_recognition": true, "pinyin_correction_apply_directive": false, "asr_language": "auto", "service_mode": "external", "service_server_path": "/opt/sherpa-onnx/bin/server", "service_port": 7006, "service_threads": 4, "service_provider": "cuda", "schema_version": 2 })
         );
         let back: Config = serde_json::from_value(raw).expect("config deserializes");
         assert_eq!(back, config);
@@ -2001,6 +2733,343 @@ mod tests {
             let config: Config = serde_json::from_value(raw).expect("never fails");
             assert_eq!(config.tray_enabled, expected);
         }
+    }
+
+    #[test]
+    fn show_recording_indicator_defaults_to_on_and_tolerates_dirt() {
+        for (raw, expected) in [
+            (json!({}), true),
+            (json!({ "show_recording_indicator": true }), true),
+            (json!({ "show_recording_indicator": false }), false),
+            (json!({ "show_recording_indicator": "yes" }), true),
+            (json!({ "show_recording_indicator": 1 }), true),
+            (json!({ "show_recording_indicator": null }), true),
+        ] {
+            let config: Config = serde_json::from_value(raw).expect("never fails");
+            assert_eq!(config.show_recording_indicator, expected);
+        }
+    }
+
+    #[test]
+    fn runtime_cache_roundtrips_show_recording_indicator() {
+        set_show_recording_indicator_cached(false);
+        assert!(!show_recording_indicator_cached());
+        set_show_recording_indicator_cached(true);
+        assert!(show_recording_indicator_cached());
+    }
+
+    #[test]
+    fn patch_parses_show_recording_indicator_flag() {
+        let absent: ConfigPatch = serde_json::from_value(json!({})).expect("empty tolerated");
+        assert_eq!(absent.show_recording_indicator, None);
+
+        let indicated: ConfigPatch =
+            serde_json::from_value(json!({ "show_recording_indicator": false }))
+                .expect("flag parsed");
+        assert_eq!(indicated.show_recording_indicator, Some(false));
+    }
+
+    #[test]
+    fn indicator_position_defaults_to_bottom_and_tolerates_dirt() {
+        assert_eq!(IndicatorPosition::parse("top"), IndicatorPosition::Top);
+        assert_eq!(
+            IndicatorPosition::parse("  bottom  "),
+            IndicatorPosition::Bottom
+        );
+        assert_eq!(IndicatorPosition::parse("left"), IndicatorPosition::Bottom);
+        for (raw, expected) in [
+            (json!({}), IndicatorPosition::Bottom),
+            (
+                json!({ "indicator_position": "top" }),
+                IndicatorPosition::Top,
+            ),
+            (
+                json!({ "indicator_position": "bottom" }),
+                IndicatorPosition::Bottom,
+            ),
+            (
+                json!({ "indicator_position": "side" }),
+                IndicatorPosition::Bottom,
+            ),
+            (
+                json!({ "indicator_position": 5 }),
+                IndicatorPosition::Bottom,
+            ),
+            (
+                json!({ "indicator_position": null }),
+                IndicatorPosition::Bottom,
+            ),
+        ] {
+            let config: Config = serde_json::from_value(raw).expect("never fails");
+            assert_eq!(config.indicator_position, expected);
+        }
+    }
+
+    #[test]
+    fn indicator_margin_defaults_clamps_and_tolerates_dirt() {
+        for (raw, expected) in [
+            (json!({}), INDICATOR_MARGIN_DEFAULT),
+            (json!({ "indicator_margin": 16 }), 16),
+            (json!({ "indicator_margin": 120 }), 120),
+            (json!({ "indicator_margin": 256 }), 256),
+            (json!({ "indicator_margin": 0 }), INDICATOR_MARGIN_MIN),
+            (json!({ "indicator_margin": 5 }), INDICATOR_MARGIN_MIN),
+            (json!({ "indicator_margin": 999 }), INDICATOR_MARGIN_MAX),
+            (
+                json!({ "indicator_margin": "80" }),
+                INDICATOR_MARGIN_DEFAULT,
+            ),
+            (json!({ "indicator_margin": -10 }), INDICATOR_MARGIN_DEFAULT),
+            (
+                json!({ "indicator_margin": null }),
+                INDICATOR_MARGIN_DEFAULT,
+            ),
+        ] {
+            let config: Config = serde_json::from_value(raw).expect("never fails");
+            assert_eq!(config.indicator_margin, expected);
+        }
+    }
+
+    #[test]
+    fn indicator_accent_defaults_to_signal_red_and_tolerates_dirt() {
+        for accent in [
+            IndicatorAccent::SignalRed,
+            IndicatorAccent::Amber,
+            IndicatorAccent::Sky,
+            IndicatorAccent::Emerald,
+            IndicatorAccent::Violet,
+        ] {
+            assert_eq!(IndicatorAccent::parse(accent.as_str()), accent);
+        }
+        for (raw, expected) in [
+            (json!({}), IndicatorAccent::SignalRed),
+            (
+                json!({ "indicator_accent": "amber" }),
+                IndicatorAccent::Amber,
+            ),
+            (json!({ "indicator_accent": "sky" }), IndicatorAccent::Sky),
+            (
+                json!({ "indicator_accent": "emerald" }),
+                IndicatorAccent::Emerald,
+            ),
+            (
+                json!({ "indicator_accent": "violet" }),
+                IndicatorAccent::Violet,
+            ),
+            (
+                json!({ "indicator_accent": "  violet  " }),
+                IndicatorAccent::Violet,
+            ),
+            (
+                json!({ "indicator_accent": "magenta" }),
+                IndicatorAccent::SignalRed,
+            ),
+            (json!({ "indicator_accent": 5 }), IndicatorAccent::SignalRed),
+            (
+                json!({ "indicator_accent": null }),
+                IndicatorAccent::SignalRed,
+            ),
+        ] {
+            let config: Config = serde_json::from_value(raw).expect("never fails");
+            assert_eq!(config.indicator_accent, expected);
+        }
+    }
+
+    #[test]
+    fn indicator_opacity_defaults_clamps_and_tolerates_dirt() {
+        for (raw, expected) in [
+            (json!({}), INDICATOR_OPACITY_DEFAULT),
+            (json!({ "indicator_opacity": 70 }), 70),
+            (json!({ "indicator_opacity": 80 }), 80),
+            (json!({ "indicator_opacity": 100 }), 100),
+            (json!({ "indicator_opacity": 0 }), INDICATOR_OPACITY_MIN),
+            (json!({ "indicator_opacity": 69 }), INDICATOR_OPACITY_MIN),
+            (json!({ "indicator_opacity": 101 }), INDICATOR_OPACITY_MAX),
+            (json!({ "indicator_opacity": 999 }), INDICATOR_OPACITY_MAX),
+            (
+                json!({ "indicator_opacity": "80" }),
+                INDICATOR_OPACITY_DEFAULT,
+            ),
+            (
+                json!({ "indicator_opacity": -10 }),
+                INDICATOR_OPACITY_DEFAULT,
+            ),
+            (
+                json!({ "indicator_opacity": null }),
+                INDICATOR_OPACITY_DEFAULT,
+            ),
+        ] {
+            let config: Config = serde_json::from_value(raw).expect("never fails");
+            assert_eq!(config.indicator_opacity, expected);
+        }
+    }
+
+    #[test]
+    fn indicator_shape_defaults_to_pill_and_tolerates_dirt() {
+        for shape in [
+            IndicatorShape::Pill,
+            IndicatorShape::Rounded,
+            IndicatorShape::Square,
+        ] {
+            assert_eq!(IndicatorShape::parse(shape.as_str()), shape);
+        }
+        for (raw, expected) in [
+            (json!({}), IndicatorShape::Pill),
+            (json!({ "indicator_shape": "pill" }), IndicatorShape::Pill),
+            (
+                json!({ "indicator_shape": "rounded" }),
+                IndicatorShape::Rounded,
+            ),
+            (
+                json!({ "indicator_shape": "square" }),
+                IndicatorShape::Square,
+            ),
+            (
+                json!({ "indicator_shape": "  square  " }),
+                IndicatorShape::Square,
+            ),
+            (json!({ "indicator_shape": "circle" }), IndicatorShape::Pill),
+            (json!({ "indicator_shape": 5 }), IndicatorShape::Pill),
+            (json!({ "indicator_shape": null }), IndicatorShape::Pill),
+        ] {
+            let config: Config = serde_json::from_value(raw).expect("never fails");
+            assert_eq!(config.indicator_shape, expected);
+        }
+    }
+
+    #[test]
+    fn indicator_theme_defaults_to_dark_and_tolerates_dirt() {
+        for theme in [
+            IndicatorTheme::Dark,
+            IndicatorTheme::Light,
+            IndicatorTheme::System,
+        ] {
+            assert_eq!(IndicatorTheme::parse(theme.as_str()), theme);
+        }
+        for (raw, expected) in [
+            (json!({}), IndicatorTheme::Dark),
+            (json!({ "indicator_theme": "dark" }), IndicatorTheme::Dark),
+            (json!({ "indicator_theme": "light" }), IndicatorTheme::Light),
+            (
+                json!({ "indicator_theme": "system" }),
+                IndicatorTheme::System,
+            ),
+            (
+                json!({ "indicator_theme": "  system  " }),
+                IndicatorTheme::System,
+            ),
+            (json!({ "indicator_theme": "auto" }), IndicatorTheme::Dark),
+            (json!({ "indicator_theme": 5 }), IndicatorTheme::Dark),
+            (json!({ "indicator_theme": null }), IndicatorTheme::Dark),
+        ] {
+            let config: Config = serde_json::from_value(raw).expect("never fails");
+            assert_eq!(config.indicator_theme, expected);
+        }
+    }
+
+    #[test]
+    fn indicator_border_defaults_to_on_and_tolerates_dirt() {
+        for (raw, expected) in [
+            (json!({}), true),
+            (json!({ "indicator_border": true }), true),
+            (json!({ "indicator_border": false }), false),
+            (json!({ "indicator_border": "no" }), true),
+            (json!({ "indicator_border": 0 }), true),
+            (json!({ "indicator_border": null }), true),
+        ] {
+            let config: Config = serde_json::from_value(raw).expect("never fails");
+            assert_eq!(config.indicator_border, expected);
+        }
+    }
+
+    #[test]
+    fn indicator_runtime_caches_roundtrip_and_clamp() {
+        set_indicator_position_cached(IndicatorPosition::Top);
+        assert_eq!(indicator_position_cached(), IndicatorPosition::Top);
+        set_indicator_position_cached(IndicatorPosition::Bottom);
+        assert_eq!(indicator_position_cached(), IndicatorPosition::Bottom);
+
+        set_indicator_margin_cached(120);
+        assert_eq!(indicator_margin_cached(), 120);
+        set_indicator_margin_cached(0);
+        assert_eq!(indicator_margin_cached(), INDICATOR_MARGIN_MIN);
+        set_indicator_margin_cached(u16::MAX);
+        assert_eq!(indicator_margin_cached(), INDICATOR_MARGIN_MAX);
+        set_indicator_margin_cached(INDICATOR_MARGIN_DEFAULT);
+        assert_eq!(indicator_margin_cached(), INDICATOR_MARGIN_DEFAULT);
+
+        for accent in [
+            IndicatorAccent::Amber,
+            IndicatorAccent::Sky,
+            IndicatorAccent::Emerald,
+            IndicatorAccent::Violet,
+            IndicatorAccent::SignalRed,
+        ] {
+            set_indicator_accent_cached(accent);
+            assert_eq!(indicator_accent_cached(), accent);
+        }
+
+        set_indicator_opacity_cached(80);
+        assert_eq!(indicator_opacity_cached(), 80);
+        set_indicator_opacity_cached(0);
+        assert_eq!(indicator_opacity_cached(), INDICATOR_OPACITY_MIN);
+        set_indicator_opacity_cached(u8::MAX);
+        assert_eq!(indicator_opacity_cached(), INDICATOR_OPACITY_MAX);
+        set_indicator_opacity_cached(INDICATOR_OPACITY_DEFAULT);
+        assert_eq!(indicator_opacity_cached(), INDICATOR_OPACITY_DEFAULT);
+
+        for shape in [
+            IndicatorShape::Rounded,
+            IndicatorShape::Square,
+            IndicatorShape::Pill,
+        ] {
+            set_indicator_shape_cached(shape);
+            assert_eq!(indicator_shape_cached(), shape);
+        }
+
+        for theme in [
+            IndicatorTheme::Light,
+            IndicatorTheme::System,
+            IndicatorTheme::Dark,
+        ] {
+            set_indicator_theme_cached(theme);
+            assert_eq!(indicator_theme_cached(), theme);
+        }
+
+        set_indicator_border_cached(false);
+        assert!(!indicator_border_cached());
+        set_indicator_border_cached(true);
+        assert!(indicator_border_cached());
+    }
+
+    #[test]
+    fn patch_parses_indicator_position_and_margin() {
+        let absent: ConfigPatch = serde_json::from_value(json!({})).expect("empty tolerated");
+        assert_eq!(absent.indicator_position, None);
+        assert_eq!(absent.indicator_margin, None);
+        assert_eq!(absent.indicator_accent, None);
+        assert_eq!(absent.indicator_opacity, None);
+        assert_eq!(absent.indicator_shape, None);
+        assert_eq!(absent.indicator_theme, None);
+        assert_eq!(absent.indicator_border, None);
+
+        let parsed: ConfigPatch = serde_json::from_value(json!({
+            "indicator_position": "top",
+            "indicator_margin": 140,
+            "indicator_accent": "emerald",
+            "indicator_opacity": 82,
+            "indicator_shape": "rounded",
+            "indicator_theme": "system",
+            "indicator_border": false,
+        }))
+        .expect("indicator settings parsed");
+        assert_eq!(parsed.indicator_position, Some(IndicatorPosition::Top));
+        assert_eq!(parsed.indicator_margin, Some(140));
+        assert_eq!(parsed.indicator_accent, Some(IndicatorAccent::Emerald));
+        assert_eq!(parsed.indicator_opacity, Some(82));
+        assert_eq!(parsed.indicator_shape, Some(IndicatorShape::Rounded));
+        assert_eq!(parsed.indicator_theme, Some(IndicatorTheme::System));
+        assert_eq!(parsed.indicator_border, Some(false));
     }
 
     #[test]
@@ -2488,6 +3557,14 @@ mod tests {
             remember_window: Some(true),
             auto_check_update: Some(true),
             tray_enabled: Some(false),
+            show_recording_indicator: Some(false),
+            indicator_position: Some(IndicatorPosition::Top),
+            indicator_margin: Some(120),
+            indicator_accent: Some(IndicatorAccent::Violet),
+            indicator_opacity: Some(80),
+            indicator_shape: Some(IndicatorShape::Square),
+            indicator_theme: Some(IndicatorTheme::Light),
+            indicator_border: Some(false),
             close_behavior: Some(CloseBehavior::Exit),
             shortcut_quick_open: Some(String::from("Ctrl+Shift+O")),
             shortcut_voice: Some(String::from("Ctrl+Alt+V")),
@@ -2523,6 +3600,14 @@ mod tests {
                 KEY_REMEMBER_WINDOW,
                 KEY_AUTO_CHECK_UPDATE,
                 KEY_TRAY_ENABLED,
+                KEY_SHOW_RECORDING_INDICATOR,
+                KEY_INDICATOR_POSITION,
+                KEY_INDICATOR_MARGIN,
+                KEY_INDICATOR_ACCENT,
+                KEY_INDICATOR_OPACITY,
+                KEY_INDICATOR_SHAPE,
+                KEY_INDICATOR_THEME,
+                KEY_INDICATOR_BORDER,
                 KEY_CLOSE_BEHAVIOR,
                 KEY_SHORTCUT_QUICK_OPEN,
                 KEY_SHORTCUT_OUTPUT,
@@ -2554,29 +3639,37 @@ mod tests {
         assert_eq!(patched[2].1, json!(true));
         assert_eq!(patched[3].1, json!(true));
         assert_eq!(patched[4].1, json!(false));
-        assert_eq!(patched[5].1, json!("exit"));
-        assert_eq!(patched[6].1, json!("Ctrl+Shift+O"));
-        assert_eq!(patched[7].1, json!("ime"));
-        assert_eq!(patched[8].1, json!("Ctrl+Alt+V"));
-        assert_eq!(patched[9].1, json!("Ctrl+Alt+Q"));
-        assert_eq!(patched[10].1, json!("Ctrl+Alt+D"));
-        assert_eq!(patched[11].1, json!("g-work"));
-        assert_eq!(patched[12].1, json!(true));
-        assert_eq!(patched[13].1, json!("ctrl_shift_v"));
-        assert_eq!(patched[14].1, json!({ "sense-voice-int8": "/models/a" }));
-        assert_eq!(patched[15].1, json!(["work"]));
-        assert_eq!(patched[16].1, json!("，。"));
-        assert_eq!(patched[17].1, json!(true));
-        assert_eq!(patched[18].1, json!(["z_zh"]));
-        assert_eq!(patched[19].1, json!(true));
-        assert_eq!(patched[20].1, json!(false));
-        assert_eq!(patched[21].1, json!("auto"));
-        assert_eq!(patched[22].1, json!("digits"));
-        assert_eq!(patched[23].1, json!("external"));
-        assert_eq!(patched[24].1, json!("/opt/sherpa-onnx/bin/server"));
-        assert_eq!(patched[25].1, json!(7006));
-        assert_eq!(patched[26].1, json!(4));
-        assert_eq!(patched[27].1, json!("cuda"));
+        assert_eq!(patched[5].1, json!(false));
+        assert_eq!(patched[6].1, json!("top"));
+        assert_eq!(patched[7].1, json!(120));
+        assert_eq!(patched[8].1, json!("violet"));
+        assert_eq!(patched[9].1, json!(80));
+        assert_eq!(patched[10].1, json!("square"));
+        assert_eq!(patched[11].1, json!("light"));
+        assert_eq!(patched[12].1, json!(false));
+        assert_eq!(patched[13].1, json!("exit"));
+        assert_eq!(patched[14].1, json!("Ctrl+Shift+O"));
+        assert_eq!(patched[15].1, json!("ime"));
+        assert_eq!(patched[16].1, json!("Ctrl+Alt+V"));
+        assert_eq!(patched[17].1, json!("Ctrl+Alt+Q"));
+        assert_eq!(patched[18].1, json!("Ctrl+Alt+D"));
+        assert_eq!(patched[19].1, json!("g-work"));
+        assert_eq!(patched[20].1, json!(true));
+        assert_eq!(patched[21].1, json!("ctrl_shift_v"));
+        assert_eq!(patched[22].1, json!({ "sense-voice-int8": "/models/a" }));
+        assert_eq!(patched[23].1, json!(["work"]));
+        assert_eq!(patched[24].1, json!("，。"));
+        assert_eq!(patched[25].1, json!(true));
+        assert_eq!(patched[26].1, json!(["z_zh"]));
+        assert_eq!(patched[27].1, json!(true));
+        assert_eq!(patched[28].1, json!(false));
+        assert_eq!(patched[29].1, json!("auto"));
+        assert_eq!(patched[30].1, json!("digits"));
+        assert_eq!(patched[31].1, json!("external"));
+        assert_eq!(patched[32].1, json!("/opt/sherpa-onnx/bin/server"));
+        assert_eq!(patched[33].1, json!(7006));
+        assert_eq!(patched[34].1, json!(4));
+        assert_eq!(patched[35].1, json!("cuda"));
     }
 
     #[test]
@@ -2784,6 +3877,14 @@ mod tests {
             remember_window: Some(true),
             auto_check_update: Some(true),
             tray_enabled: Some(false),
+            show_recording_indicator: Some(false),
+            indicator_position: Some(IndicatorPosition::Top),
+            indicator_margin: Some(120),
+            indicator_accent: Some(IndicatorAccent::Violet),
+            indicator_opacity: Some(80),
+            indicator_shape: Some(IndicatorShape::Square),
+            indicator_theme: Some(IndicatorTheme::Light),
+            indicator_border: Some(false),
             close_behavior: Some(CloseBehavior::Exit),
             shortcut_quick_open: Some(String::from("Ctrl+Shift+O")),
             shortcut_output: Some(ShortcutOutput::Paste),
@@ -2819,30 +3920,38 @@ mod tests {
         assert_eq!(entries[2].1, json!(false));
         assert_eq!(entries[3].1, json!(false));
         assert_eq!(entries[4].1, json!(true));
-        assert_eq!(entries[5].1, json!(CloseBehavior::default().as_str()));
-        assert_eq!(entries[6].1, json!(""));
-        assert_eq!(entries[7].1, json!(ShortcutOutput::default().as_str()));
-        assert_eq!(entries[8].1, json!(""));
-        assert_eq!(entries[9].1, json!(""));
-        assert_eq!(entries[10].1, json!(""));
-        assert_eq!(entries[11].1, json!("global"));
-        assert_eq!(entries[12].1, json!(false));
-        assert_eq!(entries[13].1, json!(PasteShortcut::default().as_str()));
-        assert_eq!(entries[14].1, json!({}));
-        assert_eq!(entries[15].1, json!([]));
+        assert_eq!(entries[5].1, json!(default_show_recording_indicator()));
+        assert_eq!(entries[6].1, json!(IndicatorPosition::default().as_str()));
+        assert_eq!(entries[7].1, json!(default_indicator_margin()));
+        assert_eq!(entries[8].1, json!(IndicatorAccent::default().as_str()));
+        assert_eq!(entries[9].1, json!(default_indicator_opacity()));
+        assert_eq!(entries[10].1, json!(IndicatorShape::default().as_str()));
+        assert_eq!(entries[11].1, json!(IndicatorTheme::default().as_str()));
+        assert_eq!(entries[12].1, json!(default_indicator_border()));
+        assert_eq!(entries[13].1, json!(CloseBehavior::default().as_str()));
+        assert_eq!(entries[14].1, json!(""));
+        assert_eq!(entries[15].1, json!(ShortcutOutput::default().as_str()));
         assert_eq!(entries[16].1, json!(""));
-        assert_eq!(entries[17].1, json!(false));
-        assert_eq!(entries[18].1, json!([]));
-        assert_eq!(entries[19].1, json!(true));
-        assert_eq!(entries[20].1, json!(true));
-        assert_eq!(entries[21].1, json!(AsrLanguage::default().as_str()));
-        assert_eq!(entries[22].1, json!(NumberConversion::default().as_str()));
-        assert_eq!(entries[23].1, json!(ServiceMode::default().as_str()));
+        assert_eq!(entries[17].1, json!(""));
+        assert_eq!(entries[18].1, json!(""));
+        assert_eq!(entries[19].1, json!("global"));
+        assert_eq!(entries[20].1, json!(false));
+        assert_eq!(entries[21].1, json!(PasteShortcut::default().as_str()));
+        assert_eq!(entries[22].1, json!({}));
+        assert_eq!(entries[23].1, json!([]));
         assert_eq!(entries[24].1, json!(""));
-        assert_eq!(entries[25].1, json!(default_service_port()));
-        assert_eq!(entries[26].1, json!(0));
-        assert_eq!(entries[27].1, json!(ServiceProvider::default().as_str()));
-        assert_eq!(entries[28].1, json!(CURRENT_SCHEMA_VERSION));
+        assert_eq!(entries[25].1, json!(false));
+        assert_eq!(entries[26].1, json!([]));
+        assert_eq!(entries[27].1, json!(true));
+        assert_eq!(entries[28].1, json!(true));
+        assert_eq!(entries[29].1, json!(AsrLanguage::default().as_str()));
+        assert_eq!(entries[30].1, json!(NumberConversion::default().as_str()));
+        assert_eq!(entries[31].1, json!(ServiceMode::default().as_str()));
+        assert_eq!(entries[32].1, json!(""));
+        assert_eq!(entries[33].1, json!(default_service_port()));
+        assert_eq!(entries[34].1, json!(0));
+        assert_eq!(entries[35].1, json!(ServiceProvider::default().as_str()));
+        assert_eq!(entries[36].1, json!(CURRENT_SCHEMA_VERSION));
     }
 
     #[test]
@@ -2853,6 +3962,14 @@ mod tests {
             remember_window: false,
             auto_check_update: false,
             tray_enabled: true,
+            show_recording_indicator: default_show_recording_indicator(),
+            indicator_position: default_indicator_position(),
+            indicator_margin: default_indicator_margin(),
+            indicator_accent: default_indicator_accent(),
+            indicator_opacity: default_indicator_opacity(),
+            indicator_shape: default_indicator_shape(),
+            indicator_theme: default_indicator_theme(),
+            indicator_border: default_indicator_border(),
             close_behavior: CloseBehavior::Prompt,
             shortcut_quick_open: String::new(),
             shortcut_voice: String::new(),
@@ -2957,6 +4074,50 @@ mod tests {
         };
 
         assert_eq!(coerce_patch(&before, &patch).close_behavior, None);
+    }
+
+    #[test]
+    fn coerce_patch_clamps_indicator_margin_to_valid_range() {
+        let before = Config::default();
+        for (raw, expected) in [
+            (0, INDICATOR_MARGIN_MIN),
+            (5, INDICATOR_MARGIN_MIN),
+            (16, 16),
+            (120, 120),
+            (256, 256),
+            (u16::MAX, INDICATOR_MARGIN_MAX),
+        ] {
+            let patch = ConfigPatch {
+                indicator_margin: Some(raw),
+                ..ConfigPatch::default()
+            };
+            assert_eq!(
+                coerce_patch(&before, &patch).indicator_margin,
+                Some(expected)
+            );
+        }
+    }
+
+    #[test]
+    fn coerce_patch_clamps_indicator_opacity_to_valid_range() {
+        let before = Config::default();
+        for (raw, expected) in [
+            (0, INDICATOR_OPACITY_MIN),
+            (69, INDICATOR_OPACITY_MIN),
+            (70, 70),
+            (94, 94),
+            (100, 100),
+            (u8::MAX, INDICATOR_OPACITY_MAX),
+        ] {
+            let patch = ConfigPatch {
+                indicator_opacity: Some(raw),
+                ..ConfigPatch::default()
+            };
+            assert_eq!(
+                coerce_patch(&before, &patch).indicator_opacity,
+                Some(expected)
+            );
+        }
     }
 
     #[test]

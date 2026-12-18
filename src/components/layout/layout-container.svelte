@@ -1,6 +1,6 @@
 <script lang="ts">
   // 布局容器：按注册表动态渲染，新增布局只需加文件并扩展映射，无需改动本文件。
-  // 错误兜底由根布局的全局错误边界负责，此处不再嵌套，避免双重捕获。
+  // 错误兜底由主窗口壳层的全局错误边界负责，此处不再嵌套，避免双重捕获。
   // 非默认布局懒加载：pending 期间继续渲染旧布局，settled 才翻转，不白屏不闪烁。
   import { untrack } from "svelte";
   import type { Snippet } from "svelte";

@@ -9,7 +9,7 @@ import { alignLocale } from "#libs/i18n/locale.svelte";
 import { getLocale } from "#libs/i18n/paraglide/runtime";
 import Harness from "../stubs/root-layout-harness.svelte";
 
-// 根布局回归：外观初始化只跑一次，未落盘的预览不得被重初始化覆盖。
+// 主窗口布局回归：外观初始化只跑一次，未落盘的预览不得被重初始化覆盖。
 // 背景：initAppearance 读写同一批外观状态，若被包进跟踪型 effect，
 // 每次改动都会触发“从磁盘全量重读”，字重拖拽预览会被存量打回导致滑块冻住。
 if (!Element.prototype.hasPointerCapture) {
@@ -54,6 +54,15 @@ vi.mock("mode-watcher", async (importOriginal) => {
 
 vi.mock("@tauri-apps/api/window", () => ({
   getCurrentWindow: () => ({ onCloseRequested: async () => async () => {} }),
+}));
+
+// 主窗口壳层真实渲染布局容器与兜底指示；本文件只测启动副作用，局部替身跳过依赖链
+vi.mock("#components/layout/layout-container.svelte", async () => ({
+  default: (await import("../stubs/layout-container-stub.svelte")).default,
+}));
+
+vi.mock("#components/layout/recording-indicator-fallback.svelte", async () => ({
+  default: (await import("../stubs/empty.svelte")).default,
 }));
 
 vi.mock("#libs/hooks/config.svelte", () => ({
@@ -113,7 +122,7 @@ beforeEach(() => {
   vi.mocked(getLocale).mockReturnValue("en");
 });
 
-describe("根布局外观对齐", () => {
+describe("主窗口布局外观对齐", () => {
   it("首帧按存量对齐字重", async () => {
     localStorage.setItem("font-weight", "700");
     render(Harness);
@@ -139,13 +148,21 @@ describe("根布局外观对齐", () => {
   });
 });
 
-describe("根布局启动水合", () => {
+describe("主窗口布局启动水合", () => {
   const saved: Config_Serialize = {
     locale: "zh-CN",
     auto_start: true,
     remember_window: true,
     auto_check_update: true,
     tray_enabled: true,
+    show_recording_indicator: true,
+    indicator_position: "bottom",
+    indicator_margin: 56,
+    indicator_accent: "signal_red",
+    indicator_opacity: 94,
+    indicator_shape: "pill",
+    indicator_theme: "dark",
+    indicator_border: true,
     close_behavior: "prompt",
     shortcut_quick_open: "",
     shortcut_output: "clipboard",

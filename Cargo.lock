@@ -206,6 +206,7 @@ dependencies = [
  "cpal",
  "enigo",
  "futures-util",
+ "gtk",
  "hound",
  "libc",
  "log",

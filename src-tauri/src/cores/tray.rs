@@ -7,6 +7,8 @@
 //! 开关控制图标显隐，关闭行为由 `config::coerce_patch` 规整：托盘关闭时“最小化到托盘”
 //! 无处可去，落盘前已回落弹窗提示，此处只读生效值，不做二次决策。
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use rust_i18n::t;
 use tauri::{AppHandle, Manager};
 
@@ -23,6 +25,13 @@ const MENU_QUIT: &str = "tray-quit";
 /// 故无需改 `tauri.conf.json`、`capabilities` 与 CSP（托盘与退出全在 Rust 侧）。
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 const TRAY_ICON_BYTES: &[u8] = include_bytes!("../../icons/tray.png");
+
+/// 录制态托盘图标：在常规图标上叠加 Signal Red 圆点，非模板彩色图标
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+const TRAY_RECORDING_ICON_BYTES: &[u8] = include_bytes!("../../icons/tray-recording.png");
+
+/// 录制指示是否激活：语言切换重建菜单时据此恢复对应图标与 tooltip
+static RECORDING_ACTIVE: AtomicBool = AtomicBool::new(false);
 
 /// 构建托盘图标：菜单文案按当前运行时语言生成；开关只控制显隐，图标常驻。
 /// 托盘构建失败仅记日志（窗口照常可用，托盘相关入口自动降级为空操作）。
@@ -62,6 +71,9 @@ pub fn setup(app: &tauri::App) {
     let enabled = crate::cores::config::load_config(handle).tray_enabled;
     if let Err(err) = tray.set_visible(enabled) {
         log::warn!("failed to apply initial tray visibility: {err:#}");
+    }
+    if let Err(err) = tray.set_tooltip(Some(t!("tray.idle_tooltip").to_string())) {
+        log::warn!("failed to apply initial tray tooltip: {err:#}");
     }
 }
 
@@ -178,6 +190,45 @@ pub fn refresh_texts(app: &AppHandle) {
     if let Err(err) = tray.set_menu(Some(menu)) {
         log::warn!("failed to apply rebuilt tray menu: {err:#}");
     }
+    apply_recording_state(app, RECORDING_ACTIVE.load(Ordering::Relaxed));
+}
+
+/// 切换托盘录制态：更新图标与 tooltip；托盘不存在或解码失败只记日志
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn apply_recording_state(app: &AppHandle, active: bool) {
+    use tauri::image::Image;
+
+    let Some(tray) = app.tray_by_id(TRAY_ID) else {
+        return;
+    };
+    let bytes = if active {
+        TRAY_RECORDING_ICON_BYTES
+    } else {
+        TRAY_ICON_BYTES
+    };
+    match Image::from_bytes(bytes) {
+        Ok(icon) => {
+            if let Err(err) = tray.set_icon(Some(icon)) {
+                log::warn!("failed to apply tray recording icon: {err:#}");
+            }
+        }
+        Err(err) => log::warn!("failed to decode tray recording icon: {err:#}"),
+    }
+    let tooltip = if active {
+        t!("tray.recording_tooltip").to_string()
+    } else {
+        t!("tray.idle_tooltip").to_string()
+    };
+    if let Err(err) = tray.set_tooltip(Some(tooltip)) {
+        log::warn!("failed to apply tray recording tooltip: {err:#}");
+    }
+}
+
+/// 设置托盘录制态；托盘不存在时静默跳过（图标与 tooltip 随语言切换刷新）
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub fn set_recording_state(app: &AppHandle, active: bool) {
+    RECORDING_ACTIVE.store(active, Ordering::Relaxed);
+    apply_recording_state(app, active);
 }
 
 /// 移动端无系统托盘：以下皆为空操作，保证 `config` 副作用调用方无需 `cfg` 分支
@@ -191,3 +242,7 @@ pub fn set_visible(_app: &AppHandle, _visible: bool) {}
 /// 移动端无系统托盘：以下皆为空操作，保证 `config` 副作用调用方无需 `cfg` 分支
 #[cfg(any(target_os = "android", target_os = "ios"))]
 pub fn refresh_texts(_app: &AppHandle) {}
+
+/// 移动端无系统托盘：以下皆为空操作，保证 `config` 副作用调用方无需 `cfg` 分支
+#[cfg(any(target_os = "android", target_os = "ios"))]
+pub fn set_recording_state(_app: &AppHandle, _active: bool) {}

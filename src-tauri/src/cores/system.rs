@@ -82,12 +82,18 @@ fn persist_fallback(error_log: &str) {
     }
 }
 
-/// 是否运行在 `Wayland` 会话下（`Wayland` 与 `WebKitGTK` 的 `DMABUF` 渲染器存在兼容问题）
-#[cfg(target_os = "linux")]
-fn is_wayland_session() -> bool {
-    env::var("XDG_SESSION_TYPE")
-        .is_ok_and(|session_type| session_type.eq_ignore_ascii_case("wayland"))
-        || env::var_os("WAYLAND_DISPLAY").is_some()
+/// 是否运行在 `Wayland` 会话下；非 Linux 平台恒为 `false`，供显示初始化与指示器能力判定共用
+pub fn is_wayland_session() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        env::var("XDG_SESSION_TYPE")
+            .is_ok_and(|session_type| session_type.eq_ignore_ascii_case("wayland"))
+            || env::var_os("WAYLAND_DISPLAY").is_some()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        false
+    }
 }
 
 /// 是否由 `AppImage` 启动（打包环境下关掉合成模式，规避渲染异常）
@@ -96,21 +102,36 @@ fn is_app_image() -> bool {
     env::var_os("APPDIR").is_some()
 }
 
+/// 判断 `WebKitGTK` 兼容开关环境变量是否处于禁用态；显式 `"0"` / 空串视为启用
+fn webkit_flag_disabled(value: Option<&str>) -> bool {
+    value.is_some_and(|raw| !raw.is_empty() && raw != "0")
+}
+
+/// `WebKitGTK` 的 `DMABUF` 渲染器是否被外部环境禁用：禁用时透明 Linux 悬浮窗
+/// 的局部重绘会丢失未损伤区域，指示器据此回退不透明矩形布局
+pub fn is_dmabuf_renderer_disabled() -> bool {
+    webkit_flag_disabled(env::var("WEBKIT_DISABLE_DMABUF_RENDERER").ok().as_deref())
+}
+
+/// `WebKitGTK` 合成模式是否被禁用（如 `AppImage` 兼容开关或外部环境变量）：
+/// 关闭合成时透明 surface 同样不可靠，指示器改为不透明矩形
+pub fn is_webkit_compositing_disabled() -> bool {
+    webkit_flag_disabled(env::var("WEBKIT_DISABLE_COMPOSITING_MODE").ok().as_deref())
+}
+
 /// 启动前的一次性系统初始化：安装 panic 钩子，并处理 Linux 下的显示环境兼容
 pub fn init_system() {
     // 设置 panic 钩子
     setup_panic_hook();
-    // 设置特殊环境下的兼容性环境变量
+    // 设置特殊环境下的兼容性环境变量：
+    // 不再默认禁用 WebKitGTK 的 DMABUF 渲染器——Wayland 透明悬浮窗（圆角 + 动画/电平局部重绘）
+    // 依赖该渲染路径，禁用时会出现只保留损伤小块的问题；如显卡驱动确实不兼容，可外部设置
+    // WEBKIT_DISABLE_DMABUF_RENDERER=1，指示器会自动回退不透明矩形 HUD。
     #[cfg(target_os = "linux")]
     {
-        if is_wayland_session() {
+        if is_wayland_session() && is_app_image() {
             unsafe {
-                env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
-            }
-            if is_app_image() {
-                unsafe {
-                    env::set_var("WEBKIT_DISABLE_COMPOSITING_MODE", "1");
-                }
+                env::set_var("WEBKIT_DISABLE_COMPOSITING_MODE", "1");
             }
         }
     }
@@ -222,6 +243,15 @@ pub fn open_config_dir(app: &tauri::AppHandle) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn webkit_flag_disabled_treats_zero_and_empty_as_enabled() {
+        assert!(!webkit_flag_disabled(None));
+        assert!(!webkit_flag_disabled(Some("")));
+        assert!(!webkit_flag_disabled(Some("0")));
+        assert!(webkit_flag_disabled(Some("1")));
+        assert!(webkit_flag_disabled(Some("true")));
+    }
 
     #[test]
     fn formats_system_info_as_plain_lines() {

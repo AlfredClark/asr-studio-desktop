@@ -153,6 +153,10 @@ export const commands = {
 	 * （移动端返回错误，前端经 `.failed()` 处理）
 	 */
 	restartApp: (options?: InvokeOptions) => typedError<null, CommandError>(__TAURI_INVOKE("restart_app", undefined, options)),
+	/** 读取当前指示快照（展示态、最新电平、悬浮窗能力与开关）；纯原子读 */
+	indicatorSnapshot: (options?: InvokeOptions) => typedError<IndicatorSnapshot, CommandError>(__TAURI_INVOKE("indicator_snapshot", undefined, options)),
+	/** 悬浮页挂载并完成首次渲染后调用，worker 据此放行首次显示 */
+	indicatorOverlayReady: (options?: InvokeOptions) => typedError<null, CommandError>(__TAURI_INVOKE("indicator_overlay_ready", undefined, options)),
 };
 
 /** Built-in Tauri events */
@@ -267,6 +271,22 @@ export type ConfigPatch_Deserialize = {
 	auto_check_update?: boolean | null,
 	/**  系统托盘开关 */
 	tray_enabled?: boolean | null,
+	/**  录制/识别悬浮指示开关 */
+	show_recording_indicator?: boolean | null,
+	/**  悬浮指示位置（上方 / 下方） */
+	indicator_position?: IndicatorPosition | null,
+	/**  悬浮指示间距（逻辑像素，写入时夹紧到 16..=256） */
+	indicator_margin?: number | null,
+	/**  悬浮指示强调色（信号红 / 琥珀 / 天蓝 / 翡翠 / 紫罗兰） */
+	indicator_accent?: IndicatorAccent | null,
+	/**  悬浮指示背景不透明度（百分比，写入时夹紧到 70..=100） */
+	indicator_opacity?: number | null,
+	/**  悬浮指示圆角形态（胶囊 / 圆角 / 直角） */
+	indicator_shape?: IndicatorShape | null,
+	/**  悬浮指示主题（深色 / 浅色 / 跟随系统） */
+	indicator_theme?: IndicatorTheme | null,
+	/**  悬浮指示描边开关 */
+	indicator_border?: boolean | null,
 	/**  关闭窗口行为 */
 	close_behavior?: CloseBehavior | null,
 	/**  快速打开应用的全局快捷键；空字符串表示禁用 */
@@ -327,6 +347,22 @@ export type ConfigPatch_Serialize = {
 	auto_check_update: boolean | null,
 	/**  系统托盘开关 */
 	tray_enabled: boolean | null,
+	/**  录制/识别悬浮指示开关 */
+	show_recording_indicator: boolean | null,
+	/**  悬浮指示位置（上方 / 下方） */
+	indicator_position: IndicatorPosition | null,
+	/**  悬浮指示间距（逻辑像素，写入时夹紧到 16..=256） */
+	indicator_margin: number | null,
+	/**  悬浮指示强调色（信号红 / 琥珀 / 天蓝 / 翡翠 / 紫罗兰） */
+	indicator_accent: IndicatorAccent | null,
+	/**  悬浮指示背景不透明度（百分比，写入时夹紧到 70..=100） */
+	indicator_opacity: number | null,
+	/**  悬浮指示圆角形态（胶囊 / 圆角 / 直角） */
+	indicator_shape: IndicatorShape | null,
+	/**  悬浮指示主题（深色 / 浅色 / 跟随系统） */
+	indicator_theme: IndicatorTheme | null,
+	/**  悬浮指示描边开关 */
+	indicator_border: boolean | null,
 	/**  关闭窗口行为 */
 	close_behavior: CloseBehavior | null,
 	/**  快速打开应用的全局快捷键；空字符串表示禁用 */
@@ -402,6 +438,22 @@ export type Config_Deserialize = {
 	auto_check_update?: boolean,
 	/**  系统托盘开关：缺失或类型不符时回落默认值（`true`），绝不让整包解析失败 */
 	tray_enabled?: boolean,
+	/**  录制/识别悬浮指示开关：缺失或类型不符时回落默认值（`true`），绝不让整包解析失败 */
+	show_recording_indicator?: boolean,
+	/**  悬浮指示位置：上方/下方，缺失或无法识别回落下方 */
+	indicator_position?: IndicatorPosition,
+	/**  悬浮指示间距（逻辑像素，16..=256）：缺失、类型不符回落默认，越界数值夹紧到范围 */
+	indicator_margin?: number,
+	/**  悬浮指示强调色：缺失、类型不符或未知标签回落信号红 */
+	indicator_accent?: IndicatorAccent,
+	/**  悬浮指示背景不透明度（百分比，70..=100）：缺失、类型不符回落默认，越界数值夹紧 */
+	indicator_opacity?: number,
+	/**  悬浮指示圆角形态：缺失、类型不符或未知标签回落胶囊 */
+	indicator_shape?: IndicatorShape,
+	/**  悬浮指示主题：缺失、类型不符或未知标签回落深色 */
+	indicator_theme?: IndicatorTheme,
+	/**  悬浮指示描边开关：缺失或类型不符回落开启（`true`） */
+	indicator_border?: boolean,
 	/**  关闭窗口行为：缺失、类型不符或无法识别时回落弹窗提示，绝不让整包解析失败 */
 	close_behavior?: CloseBehavior,
 	/**  快速打开应用的全局快捷键：缺失或类型不符时回落空字符串（禁用），绝不让整包解析失败 */
@@ -480,6 +532,22 @@ export type Config_Serialize = {
 	auto_check_update: boolean,
 	/**  系统托盘开关：缺失或类型不符时回落默认值（`true`），绝不让整包解析失败 */
 	tray_enabled: boolean,
+	/**  录制/识别悬浮指示开关：缺失或类型不符时回落默认值（`true`），绝不让整包解析失败 */
+	show_recording_indicator: boolean,
+	/**  悬浮指示位置：上方/下方，缺失或无法识别回落下方 */
+	indicator_position: IndicatorPosition,
+	/**  悬浮指示间距（逻辑像素，16..=256）：缺失、类型不符回落默认，越界数值夹紧到范围 */
+	indicator_margin: number,
+	/**  悬浮指示强调色：缺失、类型不符或未知标签回落信号红 */
+	indicator_accent: IndicatorAccent,
+	/**  悬浮指示背景不透明度（百分比，70..=100）：缺失、类型不符回落默认，越界数值夹紧 */
+	indicator_opacity: number,
+	/**  悬浮指示圆角形态：缺失、类型不符或未知标签回落胶囊 */
+	indicator_shape: IndicatorShape,
+	/**  悬浮指示主题：缺失、类型不符或未知标签回落深色 */
+	indicator_theme: IndicatorTheme,
+	/**  悬浮指示描边开关：缺失或类型不符回落开启（`true`） */
+	indicator_border: boolean,
 	/**  关闭窗口行为：缺失、类型不符或无法识别时回落弹窗提示，绝不让整包解析失败 */
 	close_behavior: CloseBehavior,
 	/**  快速打开应用的全局快捷键：缺失或类型不符时回落空字符串（禁用），绝不让整包解析失败 */
@@ -604,6 +672,77 @@ export type DirectivesImportSummary_Serialize = {
 	/**  首条导入 id，无成功时为空 */
 	first_id: string | null,
 };
+
+/**  悬浮指示强调色：落盘值为 `snake_case`，未知值回落信号红（默认） */
+export type IndicatorAccent = 
+/**  Signal Red：默认，与应用指示语义一致 */
+"signal_red" | 
+/**  琥珀 */
+"amber" | 
+/**  天蓝 */
+"sky" | 
+/**  翡翠 */
+"emerald" | 
+/**  紫罗兰 */
+"violet";
+
+/**  指示活动状态：落盘/快照使用 `snake_case` */
+export type IndicatorActivity = 
+/**  空闲 */
+"idle" | 
+/**  正在录音 */
+"recording" | 
+/**  正在识别/转写 */
+"recognizing";
+
+/**  悬浮指示位置：落盘值为 `snake_case`，未知值回落下方（默认） */
+export type IndicatorPosition = 
+/**  屏幕工作区上方 */
+"top" | 
+/**  屏幕工作区下方（默认） */
+"bottom";
+
+/**  悬浮指示圆角形态：落盘值为 `snake_case`，未知值回落胶囊（默认） */
+export type IndicatorShape = 
+/**  胶囊圆角（默认） */
+"pill" | 
+/**  12px 圆角矩形 */
+"rounded" | 
+/**  直角矩形 */
+"square";
+
+/**  只读快照：供悬浮页与主窗口兜底轮询 */
+export type IndicatorSnapshot = {
+	/**  展示态（包含隐藏宽限期的最后活动状态） */
+	activity: IndicatorActivity,
+	/**  最新音频电平（0..1） */
+	level: number | null,
+	/**  当前是否由悬浮窗承担指示 */
+	overlay_available: boolean,
+	/**  悬浮窗样式是否不透明（Linux 无合成器透明回退） */
+	opaque: boolean,
+	/**  悬浮指示强调色 */
+	accent: IndicatorAccent,
+	/**  悬浮指示背景不透明度（百分比，70..=100） */
+	opacity: number,
+	/**  悬浮指示圆角形态 */
+	shape: IndicatorShape,
+	/**  悬浮指示主题（深色 / 浅色 / 跟随系统） */
+	theme: IndicatorTheme,
+	/**  悬浮指示是否显示描边 */
+	border: boolean,
+	/**  录制指示配置开关是否开启 */
+	enabled: boolean,
+};
+
+/**  悬浮指示主题：落盘值为 `snake_case`，未知值回落深色（默认） */
+export type IndicatorTheme = 
+/**  深色石墨底（默认），沿用固定 HUD 外观 */
+"dark" | 
+/**  浅色底，适合明亮桌面背景 */
+"light" | 
+/**  跟随系统深浅（前端按 `prefers-color-scheme` 解析） */
+"system";
 
 /**  批量复制 / 转移的落盘统计：实际写入数 + 目标组判重跳过数（命令返回体） */
 export type LexiconBatchCopySummary = {

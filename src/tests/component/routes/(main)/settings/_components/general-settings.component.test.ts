@@ -38,6 +38,14 @@ const configStateMock = vi.hoisted(() => ({
     remember_window: false,
     auto_check_update: false,
     tray_enabled: true,
+    show_recording_indicator: true,
+    indicator_position: "bottom",
+    indicator_margin: 56,
+    indicator_accent: "signal_red",
+    indicator_opacity: 94,
+    indicator_shape: "pill",
+    indicator_theme: "dark",
+    indicator_border: true,
     close_behavior: "prompt",
     schema_version: 1,
   },
@@ -79,6 +87,14 @@ beforeEach(() => {
     remember_window: false,
     auto_check_update: false,
     tray_enabled: true,
+    show_recording_indicator: true,
+    indicator_position: "bottom",
+    indicator_margin: 56,
+    indicator_accent: "signal_red",
+    indicator_opacity: 94,
+    indicator_shape: "pill",
+    indicator_theme: "dark",
+    indicator_border: true,
     close_behavior: "prompt",
     schema_version: 1,
   };
@@ -90,6 +106,9 @@ beforeEach(() => {
       remember_window?: boolean;
       auto_check_update?: boolean;
       tray_enabled?: boolean;
+      show_recording_indicator?: boolean;
+      indicator_position?: "top" | "bottom";
+      indicator_margin?: number;
       close_behavior?: CloseBehavior;
     }) => {
       configStateMock.value = {
@@ -98,6 +117,15 @@ beforeEach(() => {
         remember_window: patch.remember_window ?? configStateMock.value.remember_window,
         auto_check_update: patch.auto_check_update ?? configStateMock.value.auto_check_update,
         tray_enabled: patch.tray_enabled ?? configStateMock.value.tray_enabled,
+        show_recording_indicator:
+          patch.show_recording_indicator ?? configStateMock.value.show_recording_indicator,
+        indicator_position: patch.indicator_position ?? configStateMock.value.indicator_position,
+        indicator_margin: patch.indicator_margin ?? configStateMock.value.indicator_margin,
+        indicator_accent: configStateMock.value.indicator_accent,
+        indicator_opacity: configStateMock.value.indicator_opacity,
+        indicator_shape: configStateMock.value.indicator_shape,
+        indicator_theme: configStateMock.value.indicator_theme,
+        indicator_border: configStateMock.value.indicator_border,
         close_behavior: patch.close_behavior ?? configStateMock.value.close_behavior,
         schema_version: 1,
       };
@@ -208,6 +236,14 @@ describe("通用设置分组", () => {
       remember_window: false,
       auto_check_update: false,
       tray_enabled: true,
+      show_recording_indicator: true,
+      indicator_position: "bottom",
+      indicator_margin: 56,
+      indicator_accent: "signal_red",
+      indicator_opacity: 94,
+      indicator_shape: "pill",
+      indicator_theme: "dark",
+      indicator_border: true,
       close_behavior: "prompt",
       schema_version: 1,
     };
@@ -252,6 +288,14 @@ describe("通用设置分组", () => {
       remember_window: true,
       auto_check_update: false,
       tray_enabled: true,
+      show_recording_indicator: true,
+      indicator_position: "bottom",
+      indicator_margin: 56,
+      indicator_accent: "signal_red",
+      indicator_opacity: 94,
+      indicator_shape: "pill",
+      indicator_theme: "dark",
+      indicator_border: true,
       close_behavior: "prompt",
       schema_version: 1,
     };
@@ -296,6 +340,14 @@ describe("通用设置分组", () => {
       remember_window: false,
       auto_check_update: true,
       tray_enabled: true,
+      show_recording_indicator: true,
+      indicator_position: "bottom",
+      indicator_margin: 56,
+      indicator_accent: "signal_red",
+      indicator_opacity: 94,
+      indicator_shape: "pill",
+      indicator_theme: "dark",
+      indicator_border: true,
       close_behavior: "prompt",
       schema_version: 1,
     };
@@ -340,6 +392,14 @@ describe("通用设置分组", () => {
       remember_window: false,
       auto_check_update: false,
       tray_enabled: false,
+      show_recording_indicator: true,
+      indicator_position: "bottom",
+      indicator_margin: 56,
+      indicator_accent: "signal_red",
+      indicator_opacity: 94,
+      indicator_shape: "pill",
+      indicator_theme: "dark",
+      indicator_border: true,
       close_behavior: "prompt",
       schema_version: 1,
     };
@@ -372,6 +432,14 @@ describe("通用设置分组", () => {
       remember_window: false,
       auto_check_update: false,
       tray_enabled: false,
+      show_recording_indicator: true,
+      indicator_position: "bottom",
+      indicator_margin: 56,
+      indicator_accent: "signal_red",
+      indicator_opacity: 94,
+      indicator_shape: "pill",
+      indicator_theme: "dark",
+      indicator_border: true,
       close_behavior: "prompt",
       schema_version: 1,
     };

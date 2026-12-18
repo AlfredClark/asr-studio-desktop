@@ -241,6 +241,7 @@ pub fn start_recording(device_id: &str) -> anyhow::Result<()> {
         truncated,
     });
     drop(guard);
+    crate::features::indicator::on_recording_started();
     Ok(())
 }
 
@@ -253,6 +254,8 @@ fn on_stream_error(err: cpal::Error) {
 
 /// 触顶则标记并丢弃本批采样：三格式回调共用；超 10 分钟或 6000 万采样即截断，
 /// 防止忘记关录制撑爆内存（停止时记 `warn`，存档短于展示时长即此因）
+///
+/// 顺带按批计算归一化 RMS 并写入指示器（仅原子写，不分配、不打日志）
 fn push_samples(
     writer: &Mutex<Vec<f32>>,
     flag: &AtomicBool,
@@ -269,7 +272,25 @@ fn push_samples(
             return;
         }
         guard.extend_from_slice(batch);
+        drop(guard);
+        crate::features::indicator::set_level(normalized_rms(batch));
     }
+}
+
+/// 一批采样的均方根；空批或非有限值回落 0
+#[allow(clippy::cast_precision_loss)] // 单批采样数远小于 2^24，f32 可精确表示
+fn rms_of(samples: &[f32]) -> f32 {
+    if samples.is_empty() {
+        return 0.0;
+    }
+    let sum: f32 = samples.iter().map(|sample| sample * sample).sum();
+    let value = (sum / samples.len() as f32).sqrt();
+    if value.is_finite() { value } else { 0.0 }
+}
+
+/// 指示器归一化电平：RMS × 4 钳制到 0..1（说话声映射到可见幅度）
+fn normalized_rms(samples: &[f32]) -> f32 {
+    (rms_of(samples) * 4.0).clamp(0.0, 1.0)
 }
 
 /// 按采样格式建输入流；调用方负责 `play` 与会话装配
@@ -340,6 +361,7 @@ pub fn start_recording(_device_id: &str) -> anyhow::Result<()> {
 /// 结束录制并存档：混单声道 → 写 WAV → 返回路径与时长；未在录制则报错
 pub fn stop_recording(app: &tauri::AppHandle) -> anyhow::Result<RecordResult> {
     let session = lock_recording().take().context("not recording")?;
+    crate::features::indicator::on_recording_stopped();
     let seconds = session.started_at.elapsed().as_secs_f64();
     // 原地取走缓冲：长录制下 `clone` 会瞬间双倍内存
     let samples = session
@@ -607,5 +629,17 @@ mod tests {
         assert_eq!(mix_to_mono(&[0.5], 0), vec![0.5]);
         assert_eq!(mix_to_mono(&[0.5, -0.5], 1), vec![0.5, -0.5]);
         assert_eq!(mix_to_mono(&[1.0, 3.0, 2.0, 4.0], 2), vec![2.0, 3.0]);
+    }
+
+    #[test]
+    fn normalized_rms_maps_amplitude_to_unit_range() {
+        assert_eq!(rms_of(&[]), 0.0);
+        assert_eq!(normalized_rms(&[]), 0.0);
+        assert_eq!(normalized_rms(&[0.0, 0.0]), 0.0);
+        assert!((normalized_rms(&[0.1]) - 0.4).abs() < 1e-6);
+        assert_eq!(normalized_rms(&[0.5, -0.5]), 1.0);
+        assert_eq!(normalized_rms(&[1.0, -1.0]), 1.0);
+        assert_eq!(normalized_rms(&[f32::NAN]), 0.0);
+        assert_eq!(normalized_rms(&[f32::INFINITY]), 0.0);
     }
 }

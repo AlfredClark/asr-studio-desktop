@@ -67,6 +67,83 @@
   --sidebar-accent-foreground: oklch(0.205 0 0);
   --sidebar-border: oklch(0.922 0 0);
   --sidebar-ring: oklch(0.708 0 0);
+  /* 录音/识别悬浮 HUD：默认深色石墨底 + 白字 + Signal Red，不随应用配色与明暗切换；
+     浮窗主题独立经 data-hud-theme 切换深浅，不透明度经 --hud-opacity 调节。
+     透明窗口（Wayland layer-shell / Windows / macOS）用带透明度的 surface；
+     Linux X11 不透明回退用 solid 铺满整个窗口。 */
+  --hud-opacity: 94%;
+  --hud-surface: oklch(0.145 0 0 / var(--hud-opacity));
+  --hud-surface-solid: oklch(0.145 0 0);
+  --hud-border: oklch(1 0 0 / 12%);
+  --hud-foreground: oklch(0.985 0 0);
+  --hud-track: oklch(1 0 0 / 16%);
+  --hud-signal: oklch(0.704 0.191 22.216);
+  --hud-signal-soft: oklch(0.704 0.191 22.216 / 18%);
+  --hud-shadow: oklch(0 0 0 / 32%);
+}
+
+/* 深色浮窗主题：与根令牌同值，但需显式声明在挂载元素上以读取内联 --hud-opacity */
+[data-hud-theme="dark"] {
+  --hud-surface: oklch(0.145 0 0 / var(--hud-opacity));
+}
+
+/* 浅色浮窗主题：近白底 + 石墨文字，边框/轨道/投影同步反色；强调色取更深一档保证白底对比度 */
+[data-hud-theme="light"] {
+  --hud-surface: oklch(0.985 0 0 / var(--hud-opacity));
+  --hud-surface-solid: oklch(0.985 0 0);
+  --hud-border: oklch(0.145 0 0 / 12%);
+  --hud-foreground: oklch(0.145 0 0);
+  --hud-track: oklch(0.145 0 0 / 12%);
+  --hud-signal: oklch(0.577 0.245 27.325);
+  --hud-signal-soft: oklch(0.577 0.245 27.325 / 18%);
+  --hud-shadow: oklch(0 0 0 / 22%);
+}
+
+/* 悬浮指示强调色：仅覆盖指示图形语义色，默认 signal_red 继承 :root 的 --hud-signal */
+[data-hud-accent="amber"] {
+  --hud-signal: oklch(0.828 0.189 84.429);
+  --hud-signal-soft: oklch(0.828 0.189 84.429 / 18%);
+}
+
+[data-hud-accent="sky"] {
+  --hud-signal: oklch(0.746 0.16 232.661);
+  --hud-signal-soft: oklch(0.746 0.16 232.661 / 18%);
+}
+
+[data-hud-accent="emerald"] {
+  --hud-signal: oklch(0.765 0.177 163.223);
+  --hud-signal-soft: oklch(0.765 0.177 163.223 / 18%);
+}
+
+[data-hud-accent="violet"] {
+  --hud-signal: oklch(0.702 0.183 293.541);
+  --hud-signal-soft: oklch(0.702 0.183 293.541 / 18%);
+}
+
+/* 浅色主题下的强调色：提高白底对比度，选择器优先级高于默认强调色 */
+[data-hud-theme="light"][data-hud-accent="signal_red"] {
+  --hud-signal: oklch(0.577 0.245 27.325);
+  --hud-signal-soft: oklch(0.577 0.245 27.325 / 18%);
+}
+
+[data-hud-theme="light"][data-hud-accent="amber"] {
+  --hud-signal: oklch(0.555 0.163 48.998);
+  --hud-signal-soft: oklch(0.555 0.163 48.998 / 18%);
+}
+
+[data-hud-theme="light"][data-hud-accent="sky"] {
+  --hud-signal: oklch(0.588 0.158 241.966);
+  --hud-signal-soft: oklch(0.588 0.158 241.966 / 18%);
+}
+
+[data-hud-theme="light"][data-hud-accent="emerald"] {
+  --hud-signal: oklch(0.596 0.145 163.225);
+  --hud-signal-soft: oklch(0.596 0.145 163.225 / 18%);
+}
+
+[data-hud-theme="light"][data-hud-accent="violet"] {
+  --hud-signal: oklch(0.541 0.281 293.009);
+  --hud-signal-soft: oklch(0.541 0.281 293.009 / 18%);
 }
 
 .dark {
@@ -121,6 +198,14 @@
   --color-ring: var(--ring);
   --color-input: var(--input);
   --color-control-boundary: var(--control-boundary);
+  --color-hud-surface: var(--hud-surface);
+  --color-hud-surface-solid: var(--hud-surface-solid);
+  --color-hud-border: var(--hud-border);
+  --color-hud-foreground: var(--hud-foreground);
+  --color-hud-track: var(--hud-track);
+  --color-hud-signal: var(--hud-signal);
+  --color-hud-signal-soft: var(--hud-signal-soft);
+  --color-hud-shadow: var(--hud-shadow);
   --color-border: var(--border);
   --color-destructive: var(--destructive);
   --color-accent-foreground: var(--accent-foreground);
@@ -146,6 +231,24 @@
   --radius-4xl: calc(var(--radius) * 2.6);
 }
 
+/* 识别态右侧三点：错峰明灭，仅驱动 transform / opacity 避免触发布局重排 */
+@theme {
+  --animate-hud-dot-pulse: hud-dot-pulse 1.2s ease-in-out infinite;
+
+  @keyframes hud-dot-pulse {
+    0%,
+    60%,
+    100% {
+      opacity: 0.25;
+      transform: scale(0.85);
+    }
+    30% {
+      opacity: 1;
+      transform: scale(1.12);
+    }
+  }
+}
+
 @layer base {
   * {
     @apply border-border outline-ring/50;
@@ -158,4 +261,19 @@
     font-weight: var(--app-font-weight);
     font-size: var(--app-font-size);
   }
+}
+
+/* 独立悬浮指示窗：页面整体透明且禁止滚动，HUD 使用固定像素尺寸不随全局字号缩放 */
+html.indicator-window,
+html.indicator-window body {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  background: transparent;
+  overflow: hidden;
+}
+
+html.indicator-window body {
+  cursor: default;
+  user-select: none;
 }

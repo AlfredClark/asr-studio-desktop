@@ -10,6 +10,7 @@ pub mod audio;
 pub mod directives;
 pub mod external;
 pub mod focus;
+pub mod indicator;
 pub mod lexicon;
 pub mod models;
 pub mod number_conversion;

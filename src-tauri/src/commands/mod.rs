@@ -9,6 +9,7 @@
 pub mod asr;
 pub mod config;
 pub mod directives;
+pub mod indicator;
 pub mod lexicon;
 pub mod models;
 pub mod shortcut;
@@ -78,6 +79,8 @@ macro_rules! collect_commands {
             $crate::commands::updater::check_update,
             $crate::commands::updater::download_and_install_update,
             $crate::commands::updater::restart_app,
+            $crate::commands::indicator::indicator_snapshot,
+            $crate::commands::indicator::indicator_overlay_ready,
         ]
     };
 }

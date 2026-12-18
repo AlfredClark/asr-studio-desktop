@@ -44,6 +44,7 @@ pub fn run() {
         .setup(move |app| {
             cores::setup(app, &specta_builder)?;
             plugins::setup(app);
+            features::indicator::init(app.handle());
             Ok(())
         })
         .run(tauri::generate_context!())
