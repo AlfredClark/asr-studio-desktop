@@ -61,7 +61,7 @@ describe("录音指示胶囊", () => {
       props: { activity: "recognizing", level: 1 },
     });
 
-    expect(screen.getByText("Recognizing…")).not.toBeNull();
+    expect(screen.getByText("Recognizing text…")).not.toBeNull();
     expect(container.querySelectorAll("[data-wave-bar]").length).toBe(0);
     const dots = Array.from(container.querySelectorAll<HTMLElement>("[data-recognizing-dot]"));
     expect(dots.length).toBe(3);
@@ -71,6 +71,14 @@ describe("录音指示胶囊", () => {
       expect(dot.className).toContain("opacity-45");
     }
     expect(container.textContent).not.toContain("•••");
+  });
+
+  it("识别态按触发场景显示指令识别文案", () => {
+    render(Component, {
+      props: { activity: "recognizing", recognizingKind: "directive" },
+    });
+
+    expect(screen.getByText("Recognizing directive…")).not.toBeNull();
   });
 
   it("浮窗配色、不透明度与圆角形态按设置渲染", () => {
@@ -117,10 +125,10 @@ describe("录音指示胶囊", () => {
 
   it("背景不透明度越界夹紧，异常值回落默认", () => {
     const low = render(Component, {
-      props: { activity: "recording", opacity: 30 },
+      props: { activity: "recording", opacity: 10 },
     });
     expect(low.container.querySelector('[role="status"]')?.getAttribute("style")).toContain(
-      "--hud-opacity: 70%",
+      "--hud-opacity: 25%",
     );
 
     const high = render(Component, {
@@ -134,7 +142,7 @@ describe("录音指示胶囊", () => {
       props: { activity: "recording", opacity: Number.NaN },
     });
     expect(invalid.container.querySelector('[role="status"]')?.getAttribute("style")).toContain(
-      "--hud-opacity: 94%",
+      "--hud-opacity: 75%",
     );
   });
 

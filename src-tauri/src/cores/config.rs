@@ -40,11 +40,11 @@ const KEY_AUTO_CHECK_UPDATE: &str = "auto_check_update";
 const KEY_SHOW_RECORDING_INDICATOR: &str = "show_recording_indicator";
 /// 悬浮指示位置在配置文件中的键名：`top` / `bottom`
 const KEY_INDICATOR_POSITION: &str = "indicator_position";
-/// 悬浮指示间距（逻辑像素）在配置文件中的键名；范围 16..=256，默认 56
+/// 悬浮指示间距（逻辑像素）在配置文件中的键名；范围 0..=256，默认 64
 const KEY_INDICATOR_MARGIN: &str = "indicator_margin";
 /// 悬浮指示强调色在配置文件中的键名：`signal_red` / `amber` / `sky` / `emerald` / `violet`
 const KEY_INDICATOR_ACCENT: &str = "indicator_accent";
-/// 悬浮指示背景不透明度（百分比）在配置文件中的键名；范围 70..=100，默认 94
+/// 悬浮指示背景不透明度（百分比）在配置文件中的键名；范围 25..=100，默认 75
 const KEY_INDICATOR_OPACITY: &str = "indicator_opacity";
 /// 悬浮指示圆角形态在配置文件中的键名：`pill` / `rounded` / `square`
 const KEY_INDICATOR_SHAPE: &str = "indicator_shape";
@@ -92,17 +92,17 @@ const KEY_PINYIN_CORRECTION_APPLY_DIRECTIVE: &str = "pinyin_correction_apply_dir
 pub const CURRENT_SCHEMA_VERSION: u32 = 2;
 
 /// 悬浮指示间距（逻辑像素）允许的最小值
-pub const INDICATOR_MARGIN_MIN: u16 = 16;
+pub const INDICATOR_MARGIN_MIN: u16 = 0;
 /// 悬浮指示间距（逻辑像素）允许的最大值
 pub const INDICATOR_MARGIN_MAX: u16 = 256;
-/// 悬浮指示间距默认值（逻辑像素）：保持既有底部 56px 视觉位置
-pub const INDICATOR_MARGIN_DEFAULT: u16 = 56;
-/// 悬浮指示背景不透明度（百分比）允许的最小值：保证深底上的文字与图形对比度
-pub const INDICATOR_OPACITY_MIN: u8 = 70;
+/// 悬浮指示间距默认值（逻辑像素）
+pub const INDICATOR_MARGIN_DEFAULT: u16 = 64;
+/// 悬浮指示背景不透明度（百分比）允许的最小值
+pub const INDICATOR_OPACITY_MIN: u8 = 25;
 /// 悬浮指示背景不透明度（百分比）允许的最大值
 pub const INDICATOR_OPACITY_MAX: u8 = 100;
-/// 悬浮指示背景不透明度默认值（百分比）：保持既有 94% 石墨底通透感
-pub const INDICATOR_OPACITY_DEFAULT: u8 = 94;
+/// 悬浮指示背景不透明度默认值（百分比）
+pub const INDICATOR_OPACITY_DEFAULT: u8 = 75;
 
 /// 录制指示开关的运行时缓存：worker 高频读取不查 store；`apply_runtime_effects` 同步更新
 static SHOW_RECORDING_INDICATOR_CACHE: AtomicBool = AtomicBool::new(true);
@@ -141,7 +141,7 @@ pub fn set_indicator_position_cached(position: IndicatorPosition) {
     INDICATOR_POSITION_CACHE.store(position.as_u8(), Ordering::Relaxed);
 }
 
-/// 读取悬浮指示间距运行时缓存（逻辑像素，合法范围 16..=256）
+/// 读取悬浮指示间距运行时缓存（逻辑像素，合法范围 0..=256）
 pub fn indicator_margin_cached() -> u16 {
     INDICATOR_MARGIN_CACHE.load(Ordering::Relaxed)
 }
@@ -161,7 +161,7 @@ pub fn set_indicator_accent_cached(accent: IndicatorAccent) {
     INDICATOR_ACCENT_CACHE.store(accent.as_u8(), Ordering::Relaxed);
 }
 
-/// 读取悬浮指示背景不透明度运行时缓存（百分比，合法范围 70..=100）
+/// 读取悬浮指示背景不透明度运行时缓存（百分比，合法范围 25..=100）
 pub fn indicator_opacity_cached() -> u8 {
     INDICATOR_OPACITY_CACHE.load(Ordering::Relaxed)
 }
@@ -713,7 +713,7 @@ pub struct Config {
     )]
     #[specta(type = IndicatorPosition)]
     pub indicator_position: IndicatorPosition,
-    /// 悬浮指示间距（逻辑像素，16..=256）：缺失、类型不符回落默认，越界数值夹紧到范围
+    /// 悬浮指示间距（逻辑像素，0..=256）：缺失、类型不符回落默认，越界数值夹紧到范围
     #[serde(
         default = "default_indicator_margin",
         deserialize_with = "de_indicator_margin"
@@ -727,7 +727,7 @@ pub struct Config {
     )]
     #[specta(type = IndicatorAccent)]
     pub indicator_accent: IndicatorAccent,
-    /// 悬浮指示背景不透明度（百分比，70..=100）：缺失、类型不符回落默认，越界数值夹紧
+    /// 悬浮指示背景不透明度（百分比，25..=100）：缺失、类型不符回落默认，越界数值夹紧
     #[serde(
         default = "default_indicator_opacity",
         deserialize_with = "de_indicator_opacity"
@@ -925,7 +925,7 @@ const fn default_indicator_position() -> IndicatorPosition {
     IndicatorPosition::Bottom
 }
 
-/// 录制/识别悬浮指示间距的默认值：56 逻辑像素
+/// 录制/识别悬浮指示间距的默认值：64 逻辑像素
 const fn default_indicator_margin() -> u16 {
     INDICATOR_MARGIN_DEFAULT
 }
@@ -935,7 +935,7 @@ const fn default_indicator_accent() -> IndicatorAccent {
     IndicatorAccent::SignalRed
 }
 
-/// 录制/识别悬浮指示背景不透明度的默认值：94%
+/// 录制/识别悬浮指示背景不透明度的默认值：75%
 const fn default_indicator_opacity() -> u8 {
     INDICATOR_OPACITY_DEFAULT
 }
@@ -978,11 +978,11 @@ pub struct ConfigPatch {
     pub show_recording_indicator: Option<bool>,
     /// 悬浮指示位置（上方 / 下方）
     pub indicator_position: Option<IndicatorPosition>,
-    /// 悬浮指示间距（逻辑像素，写入时夹紧到 16..=256）
+    /// 悬浮指示间距（逻辑像素，写入时夹紧到 0..=256）
     pub indicator_margin: Option<u16>,
     /// 悬浮指示强调色（信号红 / 琥珀 / 天蓝 / 翡翠 / 紫罗兰）
     pub indicator_accent: Option<IndicatorAccent>,
-    /// 悬浮指示背景不透明度（百分比，写入时夹紧到 70..=100）
+    /// 悬浮指示背景不透明度（百分比，写入时夹紧到 25..=100）
     pub indicator_opacity: Option<u8>,
     /// 悬浮指示圆角形态（胶囊 / 圆角 / 直角）
     pub indicator_shape: Option<IndicatorShape>,
@@ -1218,7 +1218,7 @@ where
     Ok(parse_indicator_margin(Some(&value)))
 }
 
-/// 悬浮指示间距的唯一转换口径：缺键/非数字回落默认；数值夹紧到 16..=256
+/// 悬浮指示间距的唯一转换口径：缺键/非数字回落默认；数值夹紧到 0..=256
 fn parse_indicator_margin(value: Option<&Value>) -> u16 {
     let Some(raw) = value.and_then(Value::as_u64) else {
         return default_indicator_margin();
@@ -1246,7 +1246,7 @@ fn parse_indicator_accent(value: Option<&Value>) -> IndicatorAccent {
         .map_or_else(IndicatorAccent::default, IndicatorAccent::parse)
 }
 
-/// 容错解析悬浮指示背景不透明度：经 `serde_json::Value` 中转，数值夹紧到 70..=100，其余回落默认
+/// 容错解析悬浮指示背景不透明度：经 `serde_json::Value` 中转，数值夹紧到 25..=100，其余回落默认
 fn de_indicator_opacity<'de, D>(deserializer: D) -> Result<u8, D::Error>
 where
     D: Deserializer<'de>,
@@ -1255,7 +1255,7 @@ where
     Ok(parse_indicator_opacity(Some(&value)))
 }
 
-/// 悬浮指示背景不透明度的唯一转换口径：缺键/非数字回落默认；数值夹紧到 70..=100
+/// 悬浮指示背景不透明度的唯一转换口径：缺键/非数字回落默认；数值夹紧到 25..=100
 fn parse_indicator_opacity(value: Option<&Value>) -> u8 {
     let Some(raw) = value.and_then(Value::as_u64) else {
         return default_indicator_opacity();
@@ -1714,7 +1714,7 @@ pub fn load_indicator_position(app: &tauri::AppHandle) -> IndicatorPosition {
     parse_indicator_position(read_key(app, KEY_INDICATOR_POSITION).as_ref())
 }
 
-/// 读取持久化的悬浮指示间距；未设置或类型不符回落默认，数值夹紧到 16..=256
+/// 读取持久化的悬浮指示间距；未设置或类型不符回落默认，数值夹紧到 0..=256
 pub fn load_indicator_margin(app: &tauri::AppHandle) -> u16 {
     parse_indicator_margin(read_key(app, KEY_INDICATOR_MARGIN).as_ref())
 }
@@ -1724,7 +1724,7 @@ pub fn load_indicator_accent(app: &tauri::AppHandle) -> IndicatorAccent {
     parse_indicator_accent(read_key(app, KEY_INDICATOR_ACCENT).as_ref())
 }
 
-/// 读取持久化的悬浮指示背景不透明度；未设置或类型不符回落默认，数值夹紧到 70..=100
+/// 读取持久化的悬浮指示背景不透明度；未设置或类型不符回落默认，数值夹紧到 25..=100
 pub fn load_indicator_opacity(app: &tauri::AppHandle) -> u8 {
     parse_indicator_opacity(read_key(app, KEY_INDICATOR_OPACITY).as_ref())
 }
@@ -2809,11 +2809,11 @@ mod tests {
     fn indicator_margin_defaults_clamps_and_tolerates_dirt() {
         for (raw, expected) in [
             (json!({}), INDICATOR_MARGIN_DEFAULT),
+            (json!({ "indicator_margin": 0 }), INDICATOR_MARGIN_MIN),
+            (json!({ "indicator_margin": 5 }), 5),
             (json!({ "indicator_margin": 16 }), 16),
             (json!({ "indicator_margin": 120 }), 120),
             (json!({ "indicator_margin": 256 }), 256),
-            (json!({ "indicator_margin": 0 }), INDICATOR_MARGIN_MIN),
-            (json!({ "indicator_margin": 5 }), INDICATOR_MARGIN_MIN),
             (json!({ "indicator_margin": 999 }), INDICATOR_MARGIN_MAX),
             (
                 json!({ "indicator_margin": "80" }),
@@ -2879,11 +2879,12 @@ mod tests {
     fn indicator_opacity_defaults_clamps_and_tolerates_dirt() {
         for (raw, expected) in [
             (json!({}), INDICATOR_OPACITY_DEFAULT),
+            (json!({ "indicator_opacity": 0 }), INDICATOR_OPACITY_MIN),
+            (json!({ "indicator_opacity": 24 }), INDICATOR_OPACITY_MIN),
+            (json!({ "indicator_opacity": 25 }), 25),
             (json!({ "indicator_opacity": 70 }), 70),
             (json!({ "indicator_opacity": 80 }), 80),
             (json!({ "indicator_opacity": 100 }), 100),
-            (json!({ "indicator_opacity": 0 }), INDICATOR_OPACITY_MIN),
-            (json!({ "indicator_opacity": 69 }), INDICATOR_OPACITY_MIN),
             (json!({ "indicator_opacity": 101 }), INDICATOR_OPACITY_MAX),
             (json!({ "indicator_opacity": 999 }), INDICATOR_OPACITY_MAX),
             (
@@ -4081,7 +4082,7 @@ mod tests {
         let before = Config::default();
         for (raw, expected) in [
             (0, INDICATOR_MARGIN_MIN),
-            (5, INDICATOR_MARGIN_MIN),
+            (5, 5),
             (16, 16),
             (120, 120),
             (256, 256),
@@ -4103,9 +4104,9 @@ mod tests {
         let before = Config::default();
         for (raw, expected) in [
             (0, INDICATOR_OPACITY_MIN),
-            (69, INDICATOR_OPACITY_MIN),
-            (70, 70),
-            (94, 94),
+            (24, INDICATOR_OPACITY_MIN),
+            (25, 25),
+            (75, 75),
             (100, 100),
             (u8::MAX, INDICATOR_OPACITY_MAX),
         ] {

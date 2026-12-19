@@ -23,11 +23,12 @@
   );
   const opaque = $derived(snapshot?.opaque ?? false);
   const accent = $derived<IndicatorAccent>(snapshot?.accent ?? "signal_red");
-  const opacity = $derived(snapshot?.opacity ?? 94);
+  const opacity = $derived(snapshot?.opacity ?? 75);
   const shape = $derived<IndicatorShape>(snapshot?.shape ?? "pill");
   const rawTheme = $derived<IndicatorTheme>(snapshot?.theme ?? "dark");
   const theme = $derived(resolveIndicatorTheme(rawTheme));
   const border = $derived(snapshot?.border ?? true);
+  const recognizingKind = $derived(snapshot?.recognizing_kind ?? "text");
 
   onMount(() => {
     let stopped = false;
@@ -66,6 +67,7 @@
       {shape}
       {theme}
       {border}
+      {recognizingKind}
       shadow={false}
     />
   {/if}

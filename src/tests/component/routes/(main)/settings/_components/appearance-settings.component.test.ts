@@ -157,6 +157,20 @@ describe("外观设置分组", () => {
     expect(screen.getByRole("combobox", { name: "Color theme" }).textContent).toContain("Rose");
   });
 
+  it("颜色模式选项按跟随系统、深色、浅色排序", async () => {
+    const user = userEvent.setup();
+    render(Component);
+
+    await user.click(screen.getByRole("combobox", { name: "Theme" }));
+    await waitFor(() => {
+      expect(document.querySelector('[data-value="system"]')).not.toBeNull();
+    });
+    const values = Array.from(document.querySelectorAll('[role="option"][data-value]')).map(
+      (item) => item.getAttribute("data-value"),
+    );
+    expect(values).toEqual(["system", "dark", "light"]);
+  });
+
   it("切换主题即时调用 setMode，不经过后端", async () => {
     const user = userEvent.setup();
     render(Component);

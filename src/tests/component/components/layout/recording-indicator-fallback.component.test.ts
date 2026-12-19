@@ -13,9 +13,9 @@ import Component from "../../../../components/layout/recording-indicator-fallbac
 const configStateMock = vi.hoisted(() => ({
   showRecordingIndicator: true,
   indicatorPosition: "bottom" as "top" | "bottom",
-  indicatorMargin: 56,
+  indicatorMargin: 64,
   indicatorAccent: "signal_red" as IndicatorAccent,
-  indicatorOpacity: 94,
+  indicatorOpacity: 75,
   indicatorShape: "pill" as IndicatorShape,
   indicatorTheme: "dark" as IndicatorTheme,
   indicatorBorder: true,
@@ -56,10 +56,11 @@ function snapshot(partial: Partial<IndicatorSnapshot> = {}): IndicatorSnapshot {
     overlay_available: false,
     opaque: false,
     accent: "signal_red",
-    opacity: 94,
+    opacity: 75,
     shape: "pill",
     theme: "dark",
     border: true,
+    recognizing_kind: "text",
     enabled: true,
     ...partial,
   };
@@ -75,9 +76,9 @@ beforeEach(() => {
   vi.clearAllMocks();
   configStateMock.showRecordingIndicator = true;
   configStateMock.indicatorPosition = "bottom";
-  configStateMock.indicatorMargin = 56;
+  configStateMock.indicatorMargin = 64;
   configStateMock.indicatorAccent = "signal_red";
-  configStateMock.indicatorOpacity = 94;
+  configStateMock.indicatorOpacity = 75;
   configStateMock.indicatorShape = "pill";
   configStateMock.indicatorTheme = "dark";
   configStateMock.indicatorBorder = true;
@@ -90,7 +91,7 @@ afterEach(() => {
 });
 
 describe("主窗口兜底指示", () => {
-  it("悬浮窗不可用且录音中时按默认底部 56px 居中显示", async () => {
+  it("悬浮窗不可用且录音中时按默认底部 64px 居中显示", async () => {
     serviceStateMock.recording = true;
     stubSnapshot(snapshot({ activity: "recording", level: 0.4 }));
     render(Component);
@@ -104,7 +105,7 @@ describe("主窗口兜底指示", () => {
     expect(wrapper?.className).toContain("left-1/2");
     expect(wrapper?.className).toContain("-translate-x-1/2");
     expect(wrapper?.className).toContain("z-50");
-    expect(wrapper?.style.bottom).toBe("56px");
+    expect(wrapper?.style.bottom).toBe("64px");
     expect(wrapper?.style.top).toBe("");
   });
 
@@ -150,7 +151,23 @@ describe("主窗口兜底指示", () => {
     render(Component);
 
     await waitFor(() => {
-      expect(screen.getByText("Recognizing…")).not.toBeNull();
+      expect(screen.getByText("Recognizing text…")).not.toBeNull();
+    });
+  });
+
+  it("指令识别时主窗口兜底显示指令文案", async () => {
+    serviceStateMock.recognizing = true;
+    stubSnapshot(
+      snapshot({
+        activity: "recognizing",
+        recognizing_kind: "directive",
+        overlay_available: false,
+      }),
+    );
+    render(Component);
+
+    await waitFor(() => {
+      expect(screen.getByText("Recognizing directive…")).not.toBeNull();
     });
   });
 

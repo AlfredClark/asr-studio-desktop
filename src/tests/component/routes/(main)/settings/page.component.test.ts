@@ -21,8 +21,8 @@ if (typeof ResizeObserver === "undefined") {
   } as unknown as typeof ResizeObserver;
 }
 
-// 纯替身：四个设置分组依赖的外部状态（后端配置、运行时语言、外观、主题、系统字体、提示）全部 mock，
-// 只验证设置页的组装——标题、通用/外观/快捷键三分组、重置入口与开关接线。
+// 纯替身：五个设置分组依赖的外部状态（后端配置、运行时语言、外观、主题、系统字体、提示）全部 mock，
+// 只验证设置页的组装——标题、五分组顺序、重置入口与开关接线。
 const updateConfigMock = vi.hoisted(() => vi.fn());
 const resetConfigMock = vi.hoisted(() => vi.fn());
 const setLocaleMock = vi.hoisted(() => vi.fn());
@@ -52,9 +52,9 @@ const defaults: Config_Serialize = {
   tray_enabled: true,
   show_recording_indicator: true,
   indicator_position: "bottom",
-  indicator_margin: 56,
+  indicator_margin: 64,
   indicator_accent: "signal_red",
-  indicator_opacity: 94,
+  indicator_opacity: 75,
   indicator_shape: "pill",
   indicator_theme: "dark",
   indicator_border: true,
@@ -156,13 +156,20 @@ afterEach(() => {
 });
 
 describe("设置页", () => {
-  it("渲染页标题与三分组及重置入口", () => {
-    render(Page);
+  it("渲染页标题、五分组顺序及重置入口", () => {
+    const { container } = render(Page);
 
     expect(screen.getByText("Settings")).not.toBeNull();
-    expect(screen.getByText("General")).not.toBeNull();
-    expect(screen.getByText("Appearance")).not.toBeNull();
-    expect(screen.getByText("Shortcuts")).not.toBeNull();
+    const titles = Array.from(container.querySelectorAll('[data-slot="card-title"]')).map((title) =>
+      title.textContent?.trim(),
+    );
+    expect(titles.slice(0, 5)).toEqual([
+      "General",
+      "Appearance",
+      "Indicator settings",
+      "Service",
+      "Shortcuts",
+    ]);
     expect(screen.getByText("Language")).not.toBeNull();
     expect(screen.getByRole("button", { name: "Reset to defaults" })).not.toBeNull();
   });

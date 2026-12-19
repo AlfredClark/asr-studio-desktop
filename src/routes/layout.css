@@ -71,7 +71,7 @@
      浮窗主题独立经 data-hud-theme 切换深浅，不透明度经 --hud-opacity 调节。
      透明窗口（Wayland layer-shell / Windows / macOS）用带透明度的 surface；
      Linux X11 不透明回退用 solid 铺满整个窗口。 */
-  --hud-opacity: 94%;
+  --hud-opacity: 75%;
   --hud-surface: oklch(0.145 0 0 / var(--hud-opacity));
   --hud-surface-solid: oklch(0.145 0 0);
   --hud-border: oklch(1 0 0 / 12%);

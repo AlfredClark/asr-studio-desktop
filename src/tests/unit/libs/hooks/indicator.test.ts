@@ -32,10 +32,11 @@ function snapshot(partial: Partial<IndicatorSnapshot> = {}): IndicatorSnapshot {
     overlay_available: false,
     opaque: false,
     accent: "signal_red",
-    opacity: 94,
+    opacity: 75,
     shape: "pill",
     theme: "dark",
     border: true,
+    recognizing_kind: "text",
     enabled: true,
     ...partial,
   };

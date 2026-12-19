@@ -31,9 +31,9 @@
 
   /** 主题下拉的候选项：`items` 让触发器在下拉关闭时也能解析出展示文案。 */
   const themeItems: { value: "light" | "dark" | "system"; label: string }[] = [
-    { value: "light", label: m.settings_theme_option_light() },
-    { value: "dark", label: m.settings_theme_option_dark() },
     { value: "system", label: m.settings_theme_option_system() },
+    { value: "dark", label: m.settings_theme_option_dark() },
+    { value: "light", label: m.settings_theme_option_light() },
   ];
 
   /** 布局下拉的候选项，同上。 */
@@ -118,9 +118,9 @@
           <SelectValue />
         </SelectTrigger>
         <SelectContent>
-          <SelectItem value="light">{m.settings_theme_option_light()}</SelectItem>
-          <SelectItem value="dark">{m.settings_theme_option_dark()}</SelectItem>
           <SelectItem value="system">{m.settings_theme_option_system()}</SelectItem>
+          <SelectItem value="dark">{m.settings_theme_option_dark()}</SelectItem>
+          <SelectItem value="light">{m.settings_theme_option_light()}</SelectItem>
         </SelectContent>
       </Select>
     {/snippet}

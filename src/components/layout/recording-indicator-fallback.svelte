@@ -23,11 +23,11 @@
   const indicatorPosition = $derived<IndicatorPosition>(
     configValue("indicator_position", "bottom"),
   );
-  /** 浮窗间距（逻辑像素）：与桌面悬浮窗共用配置，水合前按默认 56 渲染 */
-  const indicatorMargin = $derived(configValue("indicator_margin", 56));
+  /** 浮窗间距（逻辑像素）：与桌面悬浮窗共用配置，水合前按默认 64 渲染 */
+  const indicatorMargin = $derived(configValue("indicator_margin", 64));
   /** 浮窗样式：与桌面悬浮窗共用配置，水合前按默认外观渲染 */
   const indicatorAccent = $derived<IndicatorAccent>(configValue("indicator_accent", "signal_red"));
-  const indicatorOpacity = $derived(configValue("indicator_opacity", 94));
+  const indicatorOpacity = $derived(configValue("indicator_opacity", 75));
   const indicatorShape = $derived<IndicatorShape>(configValue("indicator_shape", "pill"));
   const indicatorTheme = $derived<IndicatorTheme>(configValue("indicator_theme", "dark"));
   const resolvedIndicatorTheme = $derived(resolveIndicatorTheme(indicatorTheme));
@@ -53,6 +53,7 @@
   const activity: "recording" | "recognizing" = $derived(
     serviceState.recording ? "recording" : "recognizing",
   );
+  const recognizingKind = $derived(snapshot?.recognizing_kind ?? "text");
 </script>
 
 {#if visible && snapshot != null}
@@ -70,6 +71,7 @@
       shape={indicatorShape}
       theme={resolvedIndicatorTheme}
       border={indicatorBorder}
+      {recognizingKind}
     />
   </div>
 {/if}

@@ -1,14 +1,18 @@
 <script lang="ts">
   // 录制/识别悬浮指示胶囊：纯显示、固定紧凑尺寸，颜色走 HUD 令牌并支持深/浅主题与强调色。
   // 录音态：强调色呼吸圆点 + 9 柱单波流动菱形波形；识别态：旋转指示 + 文案 + 三点错峰明灭。
-  import type { IndicatorAccent, IndicatorShape } from "#libs/commands/types";
+  import type {
+    IndicatorAccent,
+    IndicatorRecognitionKind,
+    IndicatorShape,
+  } from "#libs/commands/types";
   import type { ResolvedIndicatorTheme } from "#libs/hooks/indicator.svelte";
   import { m } from "#libs/i18n/paraglide/messages";
 
   /** 样式默认值与范围：与后端 `cores/config.rs` 的 `INDICATOR_OPACITY_*` 保持同步 */
-  const INDICATOR_OPACITY_MIN = 70;
+  const INDICATOR_OPACITY_MIN = 25;
   const INDICATOR_OPACITY_MAX = 100;
-  const INDICATOR_OPACITY_DEFAULT = 94;
+  const INDICATOR_OPACITY_DEFAULT = 75;
   /** 圆角形态到圆角类名的映射；不透明回退强制 `rounded-none` */
   const SHAPE_CLASS: Record<IndicatorShape, string> = {
     pill: "rounded-full",
@@ -41,6 +45,7 @@
     shape = "pill",
     theme = "dark",
     border = true,
+    recognizingKind = "text",
   }: {
     /** 展示活动态：仅录音或识别 */
     activity: "recording" | "recognizing";
@@ -52,7 +57,7 @@
     shadow?: boolean;
     /** 指示图形强调色（录音圆点、流动波形、识别旋转指示） */
     accent?: IndicatorAccent;
-    /** 透明窗口背景不透明度（百分比，70..=100），不透明回退忽略 */
+    /** 透明窗口背景不透明度（百分比，25..=100），不透明回退忽略 */
     opacity?: number;
     /** 透明窗口圆角形态，不透明回退忽略并固定直角 */
     shape?: IndicatorShape;
@@ -60,6 +65,8 @@
     theme?: ResolvedIndicatorTheme;
     /** 是否显示 1px 边框；颜色由当前主题的 `--hud-border` 决定 */
     border?: boolean;
+    /** 识别场景：文本识别或指令匹配，决定识别态文案 */
+    recognizingKind?: IndicatorRecognitionKind;
   } = $props();
 
   /** 夹紧并过滤异常电平值，保证波形高度稳定渲染 */
@@ -86,6 +93,13 @@
 
   /** 透明窗口模式下以配置百分比覆写主题底色不透明度；不透明回退不写变量 */
   const surfaceStyle = $derived(opaque ? undefined : `--hud-opacity: ${normalizedOpacity}%;`);
+
+  /** 识别态文案：按触发场景区分文本与指令 */
+  const recognizingLabel = $derived(
+    recognizingKind === "directive"
+      ? m.indicator_recognizing_directive()
+      : m.indicator_recognizing_text(),
+  );
 
   /** 行波相位（弧度）：由动画循环按时间推进 */
   let wavePhase = $state(0);
@@ -169,7 +183,7 @@
       aria-hidden="true"
     ></span>
     <span class="min-w-0 flex-1 truncate text-[13px] leading-none font-medium">
-      {m.indicator_recognizing()}
+      {recognizingLabel}
     </span>
     <span
       class="flex h-[14px] w-[28px] shrink-0 items-center justify-end gap-[4px]"

@@ -49,7 +49,7 @@ asr-studio-desktop/
 │   │   │   ├── lexicon/            # 词库页（左分组右词条 + 批量操作；页面组件在 `_components/`）
 │   │   │   ├── models/             # 模型页（下载 / 校验 / 删除；页面组件在 `_components/`）
 │   │   │   ├── service/            # 服务页（启停 / 录制测试 / 输出设置；页面组件在 `_components/`）
-│   │   │   └── settings/           # 完整设置页（通用 + 外观两分组；页面组件在 `_components/`）
+│   │   │   └── settings/           # 完整设置页（通用 / 外观 / 浮窗 / 服务 / 快捷键五分组；页面组件在 `_components/`）
 │   │   ├── indicator/              # 独立悬浮指示窗页面（/indicator）：只读轮询指示快照并渲染 HUD，不挂载主窗口副作用
 │   │   └── layout.css              # Tailwind v4 入口与 shadcn-svelte 主题令牌（含 .dark 暗色变体、--app-font-* 外观变量与 HUD 固定令牌）
 │   │   └── themes.css              # 配色主题令牌（鲜艳系 7 色 + 暗色美学 3 色的浅色 + :root.dark 暗色块，neutral 回落 layout.css）

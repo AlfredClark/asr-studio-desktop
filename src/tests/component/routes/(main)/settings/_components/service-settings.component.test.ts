@@ -1,14 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render, screen, waitFor } from "@testing-library/svelte";
 import userEvent from "@testing-library/user-event";
-import type {
-  IndicatorAccent,
-  IndicatorPosition,
-  IndicatorShape,
-  IndicatorTheme,
-  ServiceMode,
-  ServiceProvider,
-} from "#libs/commands/types";
+import type { ServiceMode, ServiceProvider } from "#libs/commands/types";
 import Component from "../../../../../../routes/(main)/settings/_components/service-settings.svelte";
 
 // jsdom 缺少指针捕获与滚动 API，bits-ui 下拉用得到，仅在本文件内就地补齐。
@@ -43,14 +36,6 @@ const configStateMock = vi.hoisted(() => ({
     service_port: 6006,
     service_threads: 0,
     service_provider: "cpu",
-    show_recording_indicator: true,
-    indicator_position: "bottom",
-    indicator_margin: 56,
-    indicator_accent: "signal_red",
-    indicator_opacity: 94,
-    indicator_shape: "pill",
-    indicator_theme: "dark",
-    indicator_border: true,
   },
 }));
 const configValueMock = vi.hoisted(() => (key: string, fallback: unknown) => {
@@ -85,14 +70,6 @@ beforeEach(() => {
     service_port: 6006,
     service_threads: 0,
     service_provider: "cpu",
-    show_recording_indicator: true,
-    indicator_position: "bottom",
-    indicator_margin: 56,
-    indicator_accent: "signal_red",
-    indicator_opacity: 94,
-    indicator_shape: "pill",
-    indicator_theme: "dark",
-    indicator_border: true,
   };
   // 成功路径：补丁合并回配置状态并返回真，与真实 `updateConfig` 的回写行为一致。
   updateConfigMock.mockImplementation(
@@ -102,14 +79,6 @@ beforeEach(() => {
       service_port?: number;
       service_threads?: number;
       service_provider?: ServiceProvider;
-      show_recording_indicator?: boolean;
-      indicator_position?: IndicatorPosition;
-      indicator_margin?: number;
-      indicator_accent?: IndicatorAccent;
-      indicator_opacity?: number;
-      indicator_shape?: IndicatorShape;
-      indicator_theme?: IndicatorTheme;
-      indicator_border?: boolean;
     }) => {
       configStateMock.value = { ...configStateMock.value, ...patch };
       return true;
@@ -255,165 +224,5 @@ describe("服务设置分组", () => {
 
     expect(updateConfigMock).toHaveBeenCalledWith({ service_provider: "cuda" });
     expect(toastMocks.success).toHaveBeenCalledWith("Service settings updated");
-  });
-
-  it("录音指示开关与二级项渲染，关闭时隐藏位置与间距", () => {
-    render(Component);
-
-    expect(screen.getByRole("switch", { name: "Recording indicator" })).not.toBeNull();
-    expect(screen.getByRole("combobox", { name: "Indicator position" })).not.toBeNull();
-    expect(screen.getByRole("slider", { name: "Indicator spacing" })).not.toBeNull();
-    expect(screen.getByText("56 px")).not.toBeNull();
-    expect(screen.getByRole("combobox", { name: "Accent color" })).not.toBeNull();
-    expect(screen.getByRole("slider", { name: "Opacity" })).not.toBeNull();
-    expect(screen.getByText("94%")).not.toBeNull();
-    expect(screen.getByRole("combobox", { name: "Corner shape" })).not.toBeNull();
-    expect(screen.getByRole("combobox", { name: "Indicator theme" })).not.toBeNull();
-    expect(screen.getByRole("switch", { name: "Indicator border" })).not.toBeNull();
-
-    cleanup();
-    configStateMock.value.show_recording_indicator = false;
-    render(Component);
-    expect(screen.queryByRole("combobox", { name: "Indicator position" })).toBeNull();
-    expect(screen.queryByRole("slider", { name: "Indicator spacing" })).toBeNull();
-    expect(screen.queryByRole("combobox", { name: "Accent color" })).toBeNull();
-    expect(screen.queryByRole("slider", { name: "Opacity" })).toBeNull();
-    expect(screen.queryByRole("combobox", { name: "Corner shape" })).toBeNull();
-    expect(screen.queryByRole("combobox", { name: "Indicator theme" })).toBeNull();
-    expect(screen.queryByRole("switch", { name: "Indicator border" })).toBeNull();
-  });
-
-  it("关闭录音指示开关经命令落盘并提示成功", async () => {
-    const user = userEvent.setup();
-    render(Component);
-
-    await user.click(screen.getByRole("switch", { name: "Recording indicator" }));
-
-    expect(updateConfigMock).toHaveBeenCalledWith({ show_recording_indicator: false });
-    await vi.waitFor(() => {
-      expect(toastMocks.success).toHaveBeenCalledWith("Service settings updated");
-    });
-    expect(toastMocks.error).not.toHaveBeenCalled();
-  });
-
-  it("浮窗位置渲染后端配置并切换落盘", async () => {
-    configStateMock.value.indicator_position = "top";
-    const user = userEvent.setup();
-    render(Component);
-
-    const trigger = screen.getByRole("combobox", { name: "Indicator position" });
-    expect(trigger.textContent).toContain("Top center");
-    await chooseOption(user, "Indicator position", "bottom");
-    expect(updateConfigMock).toHaveBeenCalledWith({ indicator_position: "bottom" });
-    await vi.waitFor(() => {
-      expect(toastMocks.success).toHaveBeenCalledWith("Service settings updated");
-    });
-  });
-
-  it("浮窗间距滑块松手经命令落盘并提示成功", async () => {
-    const user = userEvent.setup();
-    render(Component);
-
-    const slider = screen.getByRole("slider", { name: "Indicator spacing" });
-    expect(slider.getAttribute("aria-valuenow")).toBe("56");
-    (slider as HTMLElement).focus();
-    await user.keyboard("{ArrowRight}");
-
-    await vi.waitFor(() => {
-      expect(updateConfigMock).toHaveBeenCalledWith({ indicator_margin: 60 });
-    });
-    await vi.waitFor(() => {
-      expect(toastMocks.success).toHaveBeenCalledWith("Service settings updated");
-    });
-  });
-
-  it("浮窗配色渲染后端配置并切换落盘", async () => {
-    configStateMock.value.indicator_accent = "emerald";
-    const user = userEvent.setup();
-    render(Component);
-
-    const trigger = screen.getByRole("combobox", { name: "Accent color" });
-    expect(trigger.textContent).toContain("Emerald");
-    await chooseOption(user, "Accent color", "violet");
-    expect(updateConfigMock).toHaveBeenCalledWith({ indicator_accent: "violet" });
-    await vi.waitFor(() => {
-      expect(toastMocks.success).toHaveBeenCalledWith("Service settings updated");
-    });
-  });
-
-  it("不透明度滑块松手经命令落盘并提示成功", async () => {
-    const user = userEvent.setup();
-    render(Component);
-
-    const slider = screen.getByRole("slider", { name: "Opacity" });
-    expect(slider.getAttribute("aria-valuenow")).toBe("94");
-    (slider as HTMLElement).focus();
-    await user.keyboard("{ArrowRight}");
-
-    await vi.waitFor(() => {
-      expect(updateConfigMock).toHaveBeenCalledWith({ indicator_opacity: 95 });
-    });
-    await vi.waitFor(() => {
-      expect(toastMocks.success).toHaveBeenCalledWith("Service settings updated");
-    });
-  });
-
-  it("圆角形态渲染后端配置并切换落盘", async () => {
-    configStateMock.value.indicator_shape = "rounded";
-    const user = userEvent.setup();
-    render(Component);
-
-    const trigger = screen.getByRole("combobox", { name: "Corner shape" });
-    expect(trigger.textContent).toContain("Rounded");
-    await chooseOption(user, "Corner shape", "square");
-    expect(updateConfigMock).toHaveBeenCalledWith({ indicator_shape: "square" });
-    await vi.waitFor(() => {
-      expect(toastMocks.success).toHaveBeenCalledWith("Service settings updated");
-    });
-  });
-
-  it("浮窗主题渲染后端配置并切换落盘", async () => {
-    configStateMock.value.indicator_theme = "light";
-    const user = userEvent.setup();
-    render(Component);
-
-    const trigger = screen.getByRole("combobox", { name: "Indicator theme" });
-    expect(trigger.textContent).toContain("Light");
-    await chooseOption(user, "Indicator theme", "system");
-    expect(updateConfigMock).toHaveBeenCalledWith({ indicator_theme: "system" });
-    await vi.waitFor(() => {
-      expect(toastMocks.success).toHaveBeenCalledWith("Service settings updated");
-    });
-  });
-
-  it("浮窗描边开关经命令落盘并提示成功", async () => {
-    const user = userEvent.setup();
-    render(Component);
-
-    await user.click(screen.getByRole("switch", { name: "Indicator border" }));
-
-    expect(updateConfigMock).toHaveBeenCalledWith({ indicator_border: false });
-    await vi.waitFor(() => {
-      expect(toastMocks.success).toHaveBeenCalledWith("Service settings updated");
-    });
-  });
-
-  it("浮窗间距落盘失败时报错并回落到后端值", async () => {
-    const user = userEvent.setup();
-    render(Component);
-    updateConfigMock.mockImplementationOnce(async () => false);
-
-    const slider = screen.getByRole("slider", { name: "Indicator spacing" });
-    (slider as HTMLElement).focus();
-    await user.keyboard("{ArrowRight}");
-
-    await vi.waitFor(() => {
-      expect(toastMocks.error).toHaveBeenCalledWith("Failed to update service settings");
-    });
-    await vi.waitFor(() => {
-      expect(
-        screen.getByRole("slider", { name: "Indicator spacing" }).getAttribute("aria-valuenow"),
-      ).toBe("56");
-    });
   });
 });

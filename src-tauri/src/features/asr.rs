@@ -6,6 +6,7 @@
 //! 快捷键触发的识别复用同一入口（`transcribe_file`），不经过命令层。
 
 use crate::cores::config::AsrLanguage;
+use crate::features::indicator::IndicatorRecognitionKind;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 
@@ -694,7 +695,7 @@ pub async fn transcribe_file(
     app: &tauri::AppHandle,
     path: &str,
 ) -> anyhow::Result<TranscribeResult> {
-    transcribe_file_inner(app, path, true).await
+    transcribe_file_inner(app, path, true, IndicatorRecognitionKind::Text).await
 }
 
 /// 转写音频文件（原始文本版，供指令触发匹配用）：除跳过词库后处理外与常规转写一致
@@ -703,7 +704,7 @@ pub async fn transcribe_file_raw(
     app: &tauri::AppHandle,
     path: &str,
 ) -> anyhow::Result<TranscribeResult> {
-    transcribe_file_inner(app, path, false).await
+    transcribe_file_inner(app, path, false, IndicatorRecognitionKind::Directive).await
 }
 
 /// 转写音频文件：服务必须运行中；路径收敛到应用数据目录内，目录外拒绝；
@@ -715,6 +716,7 @@ async fn transcribe_file_inner(
     app: &tauri::AppHandle,
     path: &str,
     post_process: bool,
+    recognition_kind: IndicatorRecognitionKind,
 ) -> anyhow::Result<TranscribeResult> {
     use anyhow::Context;
     use tauri::Manager;
@@ -745,7 +747,7 @@ async fn transcribe_file_inner(
     .await
     .map_err(|_| busy_or_stopped_error())?;
     // 识别指示：取得排队锁后进入识别态，guard 在所有退出路径（含错误/取消/超时）恢复空闲
-    let _recognizing = crate::features::indicator::begin_recognizing();
+    let _recognizing = crate::features::indicator::begin_recognizing(recognition_kind);
     match take_decode_slot()? {
         DecodeSlot::Internal {
             generation,

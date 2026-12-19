@@ -275,11 +275,11 @@ export type ConfigPatch_Deserialize = {
 	show_recording_indicator?: boolean | null,
 	/**  悬浮指示位置（上方 / 下方） */
 	indicator_position?: IndicatorPosition | null,
-	/**  悬浮指示间距（逻辑像素，写入时夹紧到 16..=256） */
+	/**  悬浮指示间距（逻辑像素，写入时夹紧到 0..=256） */
 	indicator_margin?: number | null,
 	/**  悬浮指示强调色（信号红 / 琥珀 / 天蓝 / 翡翠 / 紫罗兰） */
 	indicator_accent?: IndicatorAccent | null,
-	/**  悬浮指示背景不透明度（百分比，写入时夹紧到 70..=100） */
+	/**  悬浮指示背景不透明度（百分比，写入时夹紧到 25..=100） */
 	indicator_opacity?: number | null,
 	/**  悬浮指示圆角形态（胶囊 / 圆角 / 直角） */
 	indicator_shape?: IndicatorShape | null,
@@ -351,11 +351,11 @@ export type ConfigPatch_Serialize = {
 	show_recording_indicator: boolean | null,
 	/**  悬浮指示位置（上方 / 下方） */
 	indicator_position: IndicatorPosition | null,
-	/**  悬浮指示间距（逻辑像素，写入时夹紧到 16..=256） */
+	/**  悬浮指示间距（逻辑像素，写入时夹紧到 0..=256） */
 	indicator_margin: number | null,
 	/**  悬浮指示强调色（信号红 / 琥珀 / 天蓝 / 翡翠 / 紫罗兰） */
 	indicator_accent: IndicatorAccent | null,
-	/**  悬浮指示背景不透明度（百分比，写入时夹紧到 70..=100） */
+	/**  悬浮指示背景不透明度（百分比，写入时夹紧到 25..=100） */
 	indicator_opacity: number | null,
 	/**  悬浮指示圆角形态（胶囊 / 圆角 / 直角） */
 	indicator_shape: IndicatorShape | null,
@@ -442,11 +442,11 @@ export type Config_Deserialize = {
 	show_recording_indicator?: boolean,
 	/**  悬浮指示位置：上方/下方，缺失或无法识别回落下方 */
 	indicator_position?: IndicatorPosition,
-	/**  悬浮指示间距（逻辑像素，16..=256）：缺失、类型不符回落默认，越界数值夹紧到范围 */
+	/**  悬浮指示间距（逻辑像素，0..=256）：缺失、类型不符回落默认，越界数值夹紧到范围 */
 	indicator_margin?: number,
 	/**  悬浮指示强调色：缺失、类型不符或未知标签回落信号红 */
 	indicator_accent?: IndicatorAccent,
-	/**  悬浮指示背景不透明度（百分比，70..=100）：缺失、类型不符回落默认，越界数值夹紧 */
+	/**  悬浮指示背景不透明度（百分比，25..=100）：缺失、类型不符回落默认，越界数值夹紧 */
 	indicator_opacity?: number,
 	/**  悬浮指示圆角形态：缺失、类型不符或未知标签回落胶囊 */
 	indicator_shape?: IndicatorShape,
@@ -536,11 +536,11 @@ export type Config_Serialize = {
 	show_recording_indicator: boolean,
 	/**  悬浮指示位置：上方/下方，缺失或无法识别回落下方 */
 	indicator_position: IndicatorPosition,
-	/**  悬浮指示间距（逻辑像素，16..=256）：缺失、类型不符回落默认，越界数值夹紧到范围 */
+	/**  悬浮指示间距（逻辑像素，0..=256）：缺失、类型不符回落默认，越界数值夹紧到范围 */
 	indicator_margin: number,
 	/**  悬浮指示强调色：缺失、类型不符或未知标签回落信号红 */
 	indicator_accent: IndicatorAccent,
-	/**  悬浮指示背景不透明度（百分比，70..=100）：缺失、类型不符回落默认，越界数值夹紧 */
+	/**  悬浮指示背景不透明度（百分比，25..=100）：缺失、类型不符回落默认，越界数值夹紧 */
 	indicator_opacity: number,
 	/**  悬浮指示圆角形态：缺失、类型不符或未知标签回落胶囊 */
 	indicator_shape: IndicatorShape,
@@ -702,6 +702,13 @@ export type IndicatorPosition =
 /**  屏幕工作区下方（默认） */
 "bottom";
 
+/**  识别态展示文案对应的触发场景：普通文本识别或指令匹配 */
+export type IndicatorRecognitionKind = 
+/**  常规语音文本识别（快捷键语音 / 测试转写） */
+"text" | 
+/**  指令触发匹配（原始文本转写） */
+"directive";
+
 /**  悬浮指示圆角形态：落盘值为 `snake_case`，未知值回落胶囊（默认） */
 export type IndicatorShape = 
 /**  胶囊圆角（默认） */
@@ -723,7 +730,7 @@ export type IndicatorSnapshot = {
 	opaque: boolean,
 	/**  悬浮指示强调色 */
 	accent: IndicatorAccent,
-	/**  悬浮指示背景不透明度（百分比，70..=100） */
+	/**  悬浮指示背景不透明度（百分比，25..=100） */
 	opacity: number,
 	/**  悬浮指示圆角形态 */
 	shape: IndicatorShape,
@@ -731,6 +738,8 @@ export type IndicatorSnapshot = {
 	theme: IndicatorTheme,
 	/**  悬浮指示是否显示描边 */
 	border: boolean,
+	/**  当前识别态对应场景（文本 / 指令），仅识别态生效 */
+	recognizing_kind: IndicatorRecognitionKind,
 	/**  录制指示配置开关是否开启 */
 	enabled: boolean,
 };

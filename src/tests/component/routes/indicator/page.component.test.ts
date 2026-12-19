@@ -18,10 +18,11 @@ function snapshot(partial: Partial<IndicatorSnapshot> = {}): IndicatorSnapshot {
     overlay_available: true,
     opaque: false,
     accent: "signal_red",
-    opacity: 94,
+    opacity: 75,
     shape: "pill",
     theme: "dark",
     border: true,
+    recognizing_kind: "text",
     enabled: true,
     ...partial,
   };
@@ -61,7 +62,7 @@ describe("悬浮指示页", () => {
     const { container } = render(Page);
 
     await waitFor(() => {
-      expect(screen.getByText("Recognizing…")).not.toBeNull();
+      expect(screen.getByText("Recognizing text…")).not.toBeNull();
     });
     const main = container.querySelector("main");
     expect(main?.className).toContain("bg-hud-surface-solid");
@@ -92,6 +93,20 @@ describe("悬浮指示页", () => {
     expect(pill.className).not.toContain("bg-hud-surface-solid");
     expect(pill.className).not.toContain("border-hud-border");
     expect(container.querySelector("main")?.getAttribute("data-hud-theme")).toBe("light");
+  });
+
+  it("识别态按快照场景显示指令识别文案", async () => {
+    stubSnapshot(
+      snapshot({
+        activity: "recognizing",
+        recognizing_kind: "directive",
+      }),
+    );
+    render(Page);
+
+    await waitFor(() => {
+      expect(screen.getByText("Recognizing directive…")).not.toBeNull();
+    });
   });
 
   it("跟随系统主题解析为实际深浅并同时作用于页面与胶囊", async () => {

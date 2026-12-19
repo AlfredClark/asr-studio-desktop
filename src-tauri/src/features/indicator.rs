@@ -67,6 +67,36 @@ impl IndicatorActivity {
     }
 }
 
+/// 识别态展示文案对应的触发场景：普通文本识别或指令匹配
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum IndicatorRecognitionKind {
+    /// 常规语音文本识别（快捷键语音 / 测试转写）
+    #[default]
+    Text,
+    /// 指令触发匹配（原始文本转写）
+    Directive,
+}
+
+impl IndicatorRecognitionKind {
+    /// 转为原子存储值
+    const fn as_u8(self) -> u8 {
+        match self {
+            Self::Text => 0,
+            Self::Directive => 1,
+        }
+    }
+
+    /// 从原子值恢复；未知值回落文本识别
+    const fn from_u8(value: u8) -> Self {
+        if value == 1 {
+            Self::Directive
+        } else {
+            Self::Text
+        }
+    }
+}
+
 /// 只读快照：供悬浮页与主窗口兜底轮询
 // 扁平只读 DTO：多个独立布尔字段直接对应前端样式/能力开关，拆枚举反而增加映射成本
 #[allow(clippy::struct_excessive_bools)]
@@ -82,7 +112,7 @@ pub struct IndicatorSnapshot {
     pub opaque: bool,
     /// 悬浮指示强调色
     pub accent: IndicatorAccent,
-    /// 悬浮指示背景不透明度（百分比，70..=100）
+    /// 悬浮指示背景不透明度（百分比，25..=100）
     pub opacity: u8,
     /// 悬浮指示圆角形态
     pub shape: IndicatorShape,
@@ -90,6 +120,8 @@ pub struct IndicatorSnapshot {
     pub theme: IndicatorTheme,
     /// 悬浮指示是否显示描边
     pub border: bool,
+    /// 当前识别态对应场景（文本 / 指令），仅识别态生效
+    pub recognizing_kind: IndicatorRecognitionKind,
     /// 录制指示配置开关是否开启
     pub enabled: bool,
 }
@@ -97,6 +129,7 @@ pub struct IndicatorSnapshot {
 static RAW_ACTIVITY: AtomicU8 = AtomicU8::new(IndicatorActivity::Idle.as_u8());
 static DISPLAY_ACTIVITY: AtomicU8 = AtomicU8::new(IndicatorActivity::Idle.as_u8());
 static LEVEL_BITS: AtomicU32 = AtomicU32::new(0);
+static RECOGNIZING_KIND: AtomicU8 = AtomicU8::new(IndicatorRecognitionKind::Text.as_u8());
 static SERVICE_ACTIVE: AtomicBool = AtomicBool::new(false);
 static OVERLAY_AVAILABLE: AtomicBool = AtomicBool::new(false);
 static OVERLAY_READY: AtomicBool = AtomicBool::new(false);
@@ -149,7 +182,8 @@ pub fn on_recording_stopped() {
 }
 
 /// 识别开始
-fn on_recognizing_started() {
+fn on_recognizing_started(kind: IndicatorRecognitionKind) {
+    RECOGNIZING_KIND.store(kind.as_u8(), Ordering::Relaxed);
     set_raw_activity(IndicatorActivity::Recognizing);
 }
 
@@ -176,9 +210,9 @@ impl Drop for RecognizingGuard {
     }
 }
 
-/// 进入识别态并返回 RAII 守卫；调用方在取得转写排队锁后调用
-pub fn begin_recognizing() -> RecognizingGuard {
-    on_recognizing_started();
+/// 进入识别态并返回 RAII 守卫；调用方在取得转写排队锁后调用，`kind` 区分文本与指令场景
+pub fn begin_recognizing(kind: IndicatorRecognitionKind) -> RecognizingGuard {
+    on_recognizing_started(kind);
     RecognizingGuard { active: true }
 }
 
@@ -216,6 +250,9 @@ pub fn snapshot() -> IndicatorSnapshot {
         shape: config::indicator_shape_cached(),
         theme: config::indicator_theme_cached(),
         border: config::indicator_border_cached(),
+        recognizing_kind: IndicatorRecognitionKind::from_u8(
+            RECOGNIZING_KIND.load(Ordering::Relaxed),
+        ),
         enabled: config::show_recording_indicator_cached(),
     }
 }
@@ -735,6 +772,21 @@ mod tests {
             IndicatorActivity::from_u8(99),
             IndicatorActivity::Idle,
             "未知值回落空闲"
+        );
+    }
+
+    #[test]
+    fn recognition_kind_roundtrips_through_u8() {
+        for kind in [
+            IndicatorRecognitionKind::Text,
+            IndicatorRecognitionKind::Directive,
+        ] {
+            assert_eq!(IndicatorRecognitionKind::from_u8(kind.as_u8()), kind);
+        }
+        assert_eq!(
+            IndicatorRecognitionKind::from_u8(99),
+            IndicatorRecognitionKind::Text,
+            "未知值回落文本识别"
         );
     }
 
