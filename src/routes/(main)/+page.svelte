@@ -216,7 +216,7 @@
                   value: device.id,
                   label: deviceLabel(device),
                 }))}
-                onValueChange={(value) => selectDevice(value)}
+                onValueChange={(value) => void selectDevice(value)}
                 disabled={deviceSelectDisabled}
               >
                 <SelectTrigger class="min-w-0 flex-1" aria-label={m.service_device_label()}>

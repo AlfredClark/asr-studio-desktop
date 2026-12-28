@@ -23,6 +23,10 @@ const KEY_LOCALE: &str = "locale";
 const KEY_ASR_LANGUAGE: &str = "asr_language";
 /// 服务模式在配置文件中的键名：`internal` 用应用内嵌识别器，`external` 调外部服务进程
 const KEY_SERVICE_MODE: &str = "service_mode";
+/// 选中识别模型 id 在配置文件中的键名；空串表示未指定（按首个就绪模型解析）
+const KEY_SERVICE_SELECTED_MODEL: &str = "service_selected_model";
+/// 选中录音设备 id 在配置文件中的键名；空串表示未指定（按系统默认/首个设备解析）
+const KEY_SERVICE_SELECTED_DEVICE: &str = "service_selected_device";
 /// 外部服务程序路径在配置文件中的键名；空串表示未指定
 const KEY_SERVICE_SERVER_PATH: &str = "service_server_path";
 /// 外部服务端口在配置文件中的键名；缺失或非法时回落默认端口
@@ -141,6 +145,8 @@ const CONFIG_KEY_ORDER: &[&str] = &[
     KEY_ASR_LANGUAGE,
     // 服务
     KEY_SERVICE_MODE,
+    KEY_SERVICE_SELECTED_MODEL,
+    KEY_SERVICE_SELECTED_DEVICE,
     KEY_SERVICE_SERVER_PATH,
     KEY_SERVICE_PORT,
     KEY_SERVICE_THREADS,
@@ -968,6 +974,14 @@ pub struct Config {
     #[serde(deserialize_with = "de_service_mode")]
     #[specta(type = ServiceMode)]
     pub service_mode: ServiceMode,
+    /// 选中识别模型 id：缺失或类型不符时回落空串（未指定）
+    #[serde(deserialize_with = "de_service_selected_model")]
+    #[specta(type = String)]
+    pub service_selected_model: String,
+    /// 选中录音设备 id：缺失或类型不符时回落空串（未指定）
+    #[serde(deserialize_with = "de_service_selected_device")]
+    #[specta(type = String)]
+    pub service_selected_device: String,
     /// 外部服务程序路径：缺失或类型不符时回落空串（未指定）
     #[serde(deserialize_with = "de_service_server_path")]
     #[specta(type = String)]
@@ -1025,6 +1039,8 @@ impl Default for Config {
             pinyin_correction_apply_directive: default_pinyin_correction_apply(),
             asr_language: AsrLanguage::default(),
             service_mode: ServiceMode::default(),
+            service_selected_model: String::new(),
+            service_selected_device: String::new(),
             service_server_path: String::new(),
             service_port: default_service_port(),
             service_threads: 0,
@@ -1221,6 +1237,10 @@ pub struct ConfigPatch {
     pub asr_language: Option<AsrLanguage>,
     /// 服务模式（内部 / 本机外部服务）
     pub service_mode: Option<ServiceMode>,
+    /// 选中识别模型 id（空串表示未指定）
+    pub service_selected_model: Option<String>,
+    /// 选中录音设备 id（空串表示未指定）
+    pub service_selected_device: Option<String>,
     /// 外部服务程序路径（空串表示未指定）
     pub service_server_path: Option<String>,
     /// 外部服务端口
@@ -1272,6 +1292,31 @@ fn parse_service_mode(value: Option<&Value>) -> ServiceMode {
         .map_or_else(ServiceMode::default, ServiceMode::parse)
 }
 
+/// 容错解析选中识别模型 id：经 `serde_json::Value` 中转，非字符串一律回落空串
+fn de_service_selected_model<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let value = Value::deserialize(deserializer)?;
+    Ok(parse_trimmed_string(Some(&value)))
+}
+
+/// 容错解析选中录音设备 id：经 `serde_json::Value` 中转，非字符串一律回落空串
+fn de_service_selected_device<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let value = Value::deserialize(deserializer)?;
+    Ok(parse_trimmed_string(Some(&value)))
+}
+
+/// 可选字符串配置的唯一转换口径：缺失或非字符串回落空串，其余 trim 后保留
+fn parse_trimmed_string(value: Option<&Value>) -> String {
+    value
+        .and_then(Value::as_str)
+        .map_or_default(|raw| raw.trim().to_owned())
+}
+
 /// 容错解析外部服务程序路径：经 `serde_json::Value` 中转，非字符串一律回落空串
 fn de_service_server_path<'de, D>(deserializer: D) -> Result<String, D::Error>
 where
@@ -1283,9 +1328,7 @@ where
 
 /// 服务程序路径的唯一转换口径：缺失或非字符串回落空串，其余 trim 后原样保留
 fn parse_service_server_path(value: Option<&Value>) -> String {
-    value
-        .and_then(Value::as_str)
-        .map_or_default(|raw| raw.trim().to_owned())
+    parse_trimmed_string(value)
 }
 
 /// 容错解析外部服务端口：经 `serde_json::Value` 中转，非 `u16` 或 `0` 一律回落默认端口
@@ -1861,6 +1904,8 @@ pub fn load_config(app: &tauri::AppHandle) -> Config {
         pinyin_correction_apply_directive: load_pinyin_correction_apply_directive(app),
         asr_language: load_asr_language(app),
         service_mode: load_service_mode(app),
+        service_selected_model: load_service_selected_model(app),
+        service_selected_device: load_service_selected_device(app),
         service_server_path: load_service_server_path(app),
         service_port: load_service_port(app),
         service_threads: load_service_threads(app),
@@ -2118,6 +2163,16 @@ pub fn load_service_mode(app: &tauri::AppHandle) -> ServiceMode {
     parse_service_mode(read_key(app, KEY_SERVICE_MODE).as_ref())
 }
 
+/// 读取持久化的选中识别模型 id；未设置或类型不符时回落空串（未指定）
+pub fn load_service_selected_model(app: &tauri::AppHandle) -> String {
+    parse_trimmed_string(read_key(app, KEY_SERVICE_SELECTED_MODEL).as_ref())
+}
+
+/// 读取持久化的选中录音设备 id；未设置或类型不符时回落空串（未指定）
+pub fn load_service_selected_device(app: &tauri::AppHandle) -> String {
+    parse_trimmed_string(read_key(app, KEY_SERVICE_SELECTED_DEVICE).as_ref())
+}
+
 /// 读取持久化的外部服务程序路径；未设置或类型不符时回落空串（未指定）
 pub fn load_service_server_path(app: &tauri::AppHandle) -> String {
     parse_service_server_path(read_key(app, KEY_SERVICE_SERVER_PATH).as_ref())
@@ -2327,6 +2382,8 @@ fn reset_patch() -> ConfigPatch {
         pinyin_correction_apply_directive: Some(default_pinyin_correction_apply()),
         asr_language: Some(AsrLanguage::default()),
         service_mode: Some(ServiceMode::default()),
+        service_selected_model: Some(String::new()),
+        service_selected_device: Some(String::new()),
         service_server_path: Some(String::new()),
         service_port: Some(default_service_port()),
         service_threads: Some(0),
@@ -2359,13 +2416,22 @@ fn apply_runtime_effects(app: &tauri::AppHandle, before: &Config, after: &Config
     set_indicator_shape_cached(after.indicator_shape);
     set_indicator_theme_cached(after.indicator_theme);
     set_indicator_border_cached(after.indicator_border);
-    if needs_locale_apply(before, after) {
+    let locale_changed = needs_locale_apply(before, after);
+    if locale_changed {
         apply_locale(after.locale);
-        // 托盘菜单文案跟随界面语言，运行时重建（托盘不存在时内部跳过）
-        crate::cores::tray::refresh_texts(app);
     }
     if before.tray_enabled != after.tray_enabled {
         crate::cores::tray::set_visible(app, after.tray_enabled);
+    }
+    let tray_menu_changed = locale_changed
+        || before.tray_enabled != after.tray_enabled
+        || before.shortcut_output != after.shortcut_output
+        || before.service_selected_model != after.service_selected_model
+        || before.service_selected_device != after.service_selected_device
+        || before.custom_model_dirs != after.custom_model_dirs;
+    if tray_menu_changed {
+        // 托盘菜单文案与当前选项跟随运行时语言/配置变化，重建快照（托盘不存在时内部跳过）
+        crate::cores::tray::refresh_menu(app);
     }
     if crate::cores::shortcut::should_switch(
         &before.shortcut_quick_open,
@@ -2582,6 +2648,18 @@ fn write_asr_service_entries(patch: &ConfigPatch) -> Vec<(&'static str, Value)> 
     }
     if let Some(service_mode) = patch.service_mode {
         entries.push((KEY_SERVICE_MODE, Value::from(service_mode.as_str())));
+    }
+    if let Some(service_selected_model) = patch.service_selected_model.as_deref() {
+        entries.push((
+            KEY_SERVICE_SELECTED_MODEL,
+            Value::from(service_selected_model.trim()),
+        ));
+    }
+    if let Some(service_selected_device) = patch.service_selected_device.as_deref() {
+        entries.push((
+            KEY_SERVICE_SELECTED_DEVICE,
+            Value::from(service_selected_device.trim()),
+        ));
     }
     if let Some(service_server_path) = patch.service_server_path.as_deref() {
         entries.push((
@@ -2845,6 +2923,8 @@ mod tests {
         assert!(config.pinyin_correction_apply_directive);
         assert_eq!(config.asr_language, AsrLanguage::Chinese);
         assert_eq!(config.service_mode, ServiceMode::Internal);
+        assert_eq!(config.service_selected_model, "");
+        assert_eq!(config.service_selected_device, "");
         assert_eq!(config.service_server_path, "");
         assert_eq!(config.service_port, 6006);
         assert_eq!(config.service_threads, 0);
@@ -2898,6 +2978,8 @@ mod tests {
             pinyin_correction_apply_directive: false,
             asr_language: AsrLanguage::Auto,
             service_mode: ServiceMode::External,
+            service_selected_model: String::from("sense-voice-int8"),
+            service_selected_device: String::from("default"),
             service_server_path: String::from("/opt/sherpa-onnx/bin/server"),
             service_port: 7006,
             service_threads: 4,
@@ -2905,10 +2987,11 @@ mod tests {
             schema_version: CURRENT_SCHEMA_VERSION,
         };
         let raw = serde_json::to_value(&config).expect("config serializes");
-        assert_eq!(
-            raw,
-            json!({ "locale": "zh-CN", "auto_start": true, "remember_window": true, "auto_check_update": true, "tray_enabled": false, "show_recording_indicator": false, "indicator_position": "top", "indicator_margin": 120, "indicator_accent": "violet", "indicator_opacity": 82, "indicator_shape": "rounded", "indicator_theme": "system", "indicator_border": false, "close_behavior": "minimize_to_tray", "shortcut_quick_open": "Ctrl+Shift+O", "shortcut_voice": "Ctrl+Alt+V", "shortcut_quick_lexicon": "Ctrl+Alt+Q", "shortcut_directive": "Ctrl+Alt+D", "quick_lexicon_group": "g-work", "show_quick_lexicon_notice": true, "quick_lexicon_notice_duration_ms": 2500, "show_directive_notice": false, "shortcut_output": "paste", "shortcut_paste_restore": true, "shortcut_paste_shortcut": "ctrl_shift_v", "custom_model_dirs": { "sense-voice-int8": "/models/custom" }, "active_lexicon_groups": ["work", "dialect"], "strip_trailing_punct": "，。！", "number_conversion": "chinese_upper", "pinyin_correction_enabled": true, "pinyin_correction_rules": ["z_zh", "n_l"], "pinyin_correction_apply_recognition": true, "pinyin_correction_apply_directive": false, "asr_language": "auto", "service_mode": "external", "service_server_path": "/opt/sherpa-onnx/bin/server", "service_port": 7006, "service_threads": 4, "service_provider": "cuda", "schema_version": 1 })
-        );
+        // 拆出两个新增键再插入：单条 json! 字面量过长会触发宏递归上限
+        let mut expected = json!({ "locale": "zh-CN", "auto_start": true, "remember_window": true, "auto_check_update": true, "tray_enabled": false, "show_recording_indicator": false, "indicator_position": "top", "indicator_margin": 120, "indicator_accent": "violet", "indicator_opacity": 82, "indicator_shape": "rounded", "indicator_theme": "system", "indicator_border": false, "close_behavior": "minimize_to_tray", "shortcut_quick_open": "Ctrl+Shift+O", "shortcut_voice": "Ctrl+Alt+V", "shortcut_quick_lexicon": "Ctrl+Alt+Q", "shortcut_directive": "Ctrl+Alt+D", "quick_lexicon_group": "g-work", "show_quick_lexicon_notice": true, "quick_lexicon_notice_duration_ms": 2500, "show_directive_notice": false, "shortcut_output": "paste", "shortcut_paste_restore": true, "shortcut_paste_shortcut": "ctrl_shift_v", "custom_model_dirs": { "sense-voice-int8": "/models/custom" }, "active_lexicon_groups": ["work", "dialect"], "strip_trailing_punct": "，。！", "number_conversion": "chinese_upper", "pinyin_correction_enabled": true, "pinyin_correction_rules": ["z_zh", "n_l"], "pinyin_correction_apply_recognition": true, "pinyin_correction_apply_directive": false, "asr_language": "auto", "service_mode": "external", "service_server_path": "/opt/sherpa-onnx/bin/server", "service_port": 7006, "service_threads": 4, "service_provider": "cuda", "schema_version": 1 });
+        expected["service_selected_model"] = json!("sense-voice-int8");
+        expected["service_selected_device"] = json!("default");
+        assert_eq!(raw, expected);
         let back: Config = serde_json::from_value(raw).expect("config deserializes");
         assert_eq!(back, config);
     }
@@ -3894,6 +3977,8 @@ mod tests {
     fn patch_parses_service_keys() {
         let absent: ConfigPatch = serde_json::from_value(json!({})).expect("patch deserializes");
         assert_eq!(absent.service_mode, None);
+        assert_eq!(absent.service_selected_model, None);
+        assert_eq!(absent.service_selected_device, None);
         assert_eq!(absent.service_server_path, None);
         assert_eq!(absent.service_port, None);
         assert_eq!(absent.service_threads, None);
@@ -3902,6 +3987,20 @@ mod tests {
         let mode: ConfigPatch =
             serde_json::from_value(json!({ "service_mode": "external" })).expect("mode parsed");
         assert_eq!(mode.service_mode, Some(ServiceMode::External));
+
+        let selected: ConfigPatch = serde_json::from_value(json!({
+            "service_selected_model": "  sense-voice-int8  ",
+            "service_selected_device": "  default  "
+        }))
+        .expect("selected parsed");
+        assert_eq!(
+            selected.service_selected_model,
+            Some(String::from("  sense-voice-int8  "))
+        );
+        assert_eq!(
+            selected.service_selected_device,
+            Some(String::from("  default  "))
+        );
 
         let server_path: ConfigPatch = serde_json::from_value(
             json!({ "service_server_path": "  /opt/sherpa-onnx/bin/server  " }),
@@ -3975,6 +4074,8 @@ mod tests {
             asr_language: Some(AsrLanguage::Auto),
             number_conversion: Some(NumberConversion::Digits),
             service_mode: Some(ServiceMode::External),
+            service_selected_model: Some(String::from("sense-voice-int8")),
+            service_selected_device: Some(String::from("default")),
             service_server_path: Some(String::from("/opt/sherpa-onnx/bin/server")),
             service_port: Some(7006),
             service_threads: Some(4),
@@ -4018,6 +4119,8 @@ mod tests {
                 KEY_ASR_LANGUAGE,
                 KEY_NUMBER_CONVERSION,
                 KEY_SERVICE_MODE,
+                KEY_SERVICE_SELECTED_MODEL,
+                KEY_SERVICE_SELECTED_DEVICE,
                 KEY_SERVICE_SERVER_PATH,
                 KEY_SERVICE_PORT,
                 KEY_SERVICE_THREADS,
@@ -4060,10 +4163,12 @@ mod tests {
         assert_eq!(patched[32].1, json!("auto"));
         assert_eq!(patched[33].1, json!("digits"));
         assert_eq!(patched[34].1, json!("external"));
-        assert_eq!(patched[35].1, json!("/opt/sherpa-onnx/bin/server"));
-        assert_eq!(patched[36].1, json!(7006));
-        assert_eq!(patched[37].1, json!(4));
-        assert_eq!(patched[38].1, json!("cuda"));
+        assert_eq!(patched[35].1, json!("sense-voice-int8"));
+        assert_eq!(patched[36].1, json!("default"));
+        assert_eq!(patched[37].1, json!("/opt/sherpa-onnx/bin/server"));
+        assert_eq!(patched[38].1, json!(7006));
+        assert_eq!(patched[39].1, json!(4));
+        assert_eq!(patched[40].1, json!("cuda"));
     }
 
     #[test]
@@ -4206,6 +4311,38 @@ mod tests {
     }
 
     #[test]
+    fn service_selection_falls_back_to_empty() {
+        for (raw, expected) in [
+            (json!({}), ""),
+            (
+                json!({ "service_selected_model": "sense-voice-int8" }),
+                "sense-voice-int8",
+            ),
+            (
+                json!({ "service_selected_model": "  sense-voice-int8  " }),
+                "sense-voice-int8",
+            ),
+            (json!({ "service_selected_model": 5 }), ""),
+            (json!({ "service_selected_model": null }), ""),
+        ] {
+            let config: Config = serde_json::from_value(raw).expect("config parsed");
+            assert_eq!(config.service_selected_model, expected);
+        }
+        for (raw, expected) in [
+            (json!({}), ""),
+            (json!({ "service_selected_device": "default" }), "default"),
+            (
+                json!({ "service_selected_device": "  USB Mic  " }),
+                "USB Mic",
+            ),
+            (json!({ "service_selected_device": false }), ""),
+        ] {
+            let config: Config = serde_json::from_value(raw).expect("config parsed");
+            assert_eq!(config.service_selected_device, expected);
+        }
+    }
+
+    #[test]
     fn service_port_falls_back_to_default() {
         for (raw, expected) in [
             (json!({}), 6006_u16),
@@ -4301,6 +4438,8 @@ mod tests {
             asr_language: Some(AsrLanguage::Auto),
             number_conversion: Some(NumberConversion::Digits),
             service_mode: Some(ServiceMode::External),
+            service_selected_model: Some(String::from("sense-voice-int8")),
+            service_selected_device: Some(String::from("default")),
             service_server_path: Some(String::from("/opt/sherpa-onnx/bin/server")),
             service_port: Some(7006),
             service_threads: Some(4),
@@ -4351,10 +4490,12 @@ mod tests {
         assert_eq!(entries[33].1, json!(NumberConversion::default().as_str()));
         assert_eq!(entries[34].1, json!(ServiceMode::default().as_str()));
         assert_eq!(entries[35].1, json!(""));
-        assert_eq!(entries[36].1, json!(default_service_port()));
-        assert_eq!(entries[37].1, json!(0));
-        assert_eq!(entries[38].1, json!(ServiceProvider::default().as_str()));
-        assert_eq!(entries[39].1, json!(CURRENT_SCHEMA_VERSION));
+        assert_eq!(entries[36].1, json!(""));
+        assert_eq!(entries[37].1, json!(""));
+        assert_eq!(entries[38].1, json!(default_service_port()));
+        assert_eq!(entries[39].1, json!(0));
+        assert_eq!(entries[40].1, json!(ServiceProvider::default().as_str()));
+        assert_eq!(entries[41].1, json!(CURRENT_SCHEMA_VERSION));
     }
 
     #[test]
@@ -4395,6 +4536,8 @@ mod tests {
             pinyin_correction_apply_directive: default_pinyin_correction_apply(),
             asr_language: AsrLanguage::default(),
             service_mode: ServiceMode::default(),
+            service_selected_model: String::new(),
+            service_selected_device: String::new(),
             service_server_path: String::new(),
             service_port: default_service_port(),
             service_threads: 0,

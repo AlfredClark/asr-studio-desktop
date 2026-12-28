@@ -11,7 +11,7 @@ import type {
   ServiceBackendKind,
   TextSegment,
 } from "#libs/commands/types";
-import { configValue } from "#libs/hooks/config.svelte";
+import { configValue, hydrateConfig, updateConfig } from "#libs/hooks/config.svelte";
 import {
   directiveState,
   findDirectiveByPinyin,
@@ -183,10 +183,12 @@ export function deviceLabel(device: AudioDevice): string {
   return device.id === DEFAULT_DEVICE_ID ? m.service_device_system_default() : device.name;
 }
 
-/** 选中模型持久化键：改名即视为放弃老用户存量，新增键统一 `app.` 前缀 */
+/** 选中模型持久化键：迁移期兼容存量，迁入后端配置后清理；改名即视为放弃老用户存量 */
 export const SELECTED_MODEL_STORAGE_KEY = "app.service-selected-model";
-/** 选中设备持久化键：改名即视为放弃老用户存量，新增键统一 `app.` 前缀 */
+/** 选中设备持久化键：迁移期兼容存量，迁入后端配置后清理；改名即视为放弃老用户存量 */
 export const SELECTED_DEVICE_STORAGE_KEY = "app.service-selected-device";
+/** 选中项的配置键：后端 `config.json` 是唯一状态源 */
+type SelectionConfigKey = "service_selected_model" | "service_selected_device";
 
 /** 读存量选中：缺失、空串、存储不可用一律回落 `null`，调用方走默认选中逻辑 */
 export function loadStoredSelection(key: string): string | null {
@@ -200,17 +202,93 @@ export function loadStoredSelection(key: string): string | null {
   }
 }
 
-/** 写存量选中：落盘失败仍保留内存值，保证本次会话可用 */
-function persistSelection(key: string, id: string | null): void {
+/** 清理已迁移 / 已失效的存量键：落盘失败静默忽略，下次启动再清理 */
+function removeStoredSelection(key: string): void {
   try {
     if (typeof localStorage === "undefined") return;
-    if (id == null) {
-      localStorage.removeItem(key);
-    } else {
-      localStorage.setItem(key, id);
-    }
+    localStorage.removeItem(key);
   } catch {
-    // 落盘失败仅影响下次启动的默认值，本次会话不受影响
+    // 存储不可用时忽略
+  }
+}
+
+/** 取出可迁移的 localStorage 存量：配置已有值或存量失效时直接清理并返回 `null` */
+function takeLegacySelection(
+  storageKey: string,
+  configKey: SelectionConfigKey,
+  isValid: (id: string) => boolean,
+): string | null {
+  const legacy = loadStoredSelection(storageKey);
+  if (legacy == null) return null;
+  if (configValue(configKey, "").trim() === "" && isValid(legacy)) {
+    return legacy;
+  }
+  removeStoredSelection(storageKey);
+  return null;
+}
+
+/** 按配置与已加载清单解析选中模型：配置值有效优先，否则回落首个就绪模型 */
+function resolveModelSelection(): string | null {
+  const stored = configValue("service_selected_model", "").trim();
+  if (stored !== "" && serviceState.models.some((entry) => entry.id === stored)) {
+    return stored;
+  }
+  return serviceState.models[0]?.id ?? null;
+}
+
+/** 按配置与已加载清单解析选中设备：配置值有效优先，否则系统默认→物理默认→首个设备 */
+function resolveDeviceSelection(): string | null {
+  const stored = configValue("service_selected_device", "").trim();
+  if (stored !== "" && serviceState.devices.some((device) => device.id === stored)) {
+    return stored;
+  }
+  return (
+    serviceState.devices.find((device) => device.id === DEFAULT_DEVICE_ID)?.id ??
+    serviceState.devices.find((device) => device.is_default)?.id ??
+    serviceState.devices[0]?.id ??
+    null
+  );
+}
+
+/** 把解析后的模型选中写回配置（旧存量优先迁移），失败保留存量键待下次重试 */
+async function resolveAndPersistModelSelection(): Promise<void> {
+  if (serviceState.models.length === 0) {
+    serviceState.selectedModel = null;
+    return;
+  }
+  const legacy = takeLegacySelection(SELECTED_MODEL_STORAGE_KEY, "service_selected_model", (id) =>
+    serviceState.models.some((entry) => entry.id === id),
+  );
+  const resolved = legacy ?? resolveModelSelection();
+  serviceState.selectedModel = resolved;
+  if (resolved == null) return;
+  if (configValue("service_selected_model", "").trim() === resolved) {
+    if (legacy != null) removeStoredSelection(SELECTED_MODEL_STORAGE_KEY);
+    return;
+  }
+  if (await updateConfig({ service_selected_model: resolved })) {
+    removeStoredSelection(SELECTED_MODEL_STORAGE_KEY);
+  }
+}
+
+/** 把解析后的设备选中写回配置（旧存量优先迁移），失败保留存量键待下次重试 */
+async function resolveAndPersistDeviceSelection(): Promise<void> {
+  if (serviceState.devices.length === 0) {
+    serviceState.selectedDevice = null;
+    return;
+  }
+  const legacy = takeLegacySelection(SELECTED_DEVICE_STORAGE_KEY, "service_selected_device", (id) =>
+    serviceState.devices.some((device) => device.id === id),
+  );
+  const resolved = legacy ?? resolveDeviceSelection();
+  serviceState.selectedDevice = resolved;
+  if (resolved == null) return;
+  if (configValue("service_selected_device", "").trim() === resolved) {
+    if (legacy != null) removeStoredSelection(SELECTED_DEVICE_STORAGE_KEY);
+    return;
+  }
+  if (await updateConfig({ service_selected_device: resolved })) {
+    removeStoredSelection(SELECTED_DEVICE_STORAGE_KEY);
   }
 }
 
@@ -244,89 +322,47 @@ export function invalidateServiceModels(): void {
   serviceModelsStale = true;
 }
 
-/** 刷新模型与设备清单，并补齐默认选中（首个就绪模型、默认设备优先） */
+/** 刷新模型与设备清单，并同步配置选中项（空配置 / 存量迁移回写默认值） */
 export async function refreshServiceData(): Promise<void> {
   // 模型清单会话内缓存：`listModels` 走全盘 stat，切页就刷又慢又耗电；
   // 有缓存且未过期直接跳过，过期由模型域写操作经 `invalidateServiceModels` 标记
   if (serviceState.models.length === 0 || serviceModelsStale) {
-    await commands
-      .listModels()
-      .success((entries) => {
-        serviceState.models = entries.filter((entry) => entry.status === "ready");
-        serviceModelsStale = false;
-        // 存量优先：存量仍在就绪列表才沿用，否则回落首个就绪模型
-        const stored = loadStoredSelection(SELECTED_MODEL_STORAGE_KEY);
-        if (stored != null && serviceState.models.some((entry) => entry.id === stored)) {
-          serviceState.selectedModel = stored;
-        } else if (
-          serviceState.selectedModel == null ||
-          !serviceState.models.some((entry) => entry.id === serviceState.selectedModel)
-        ) {
-          serviceState.selectedModel = serviceState.models[0]?.id ?? null;
-        }
-      })
-      .failed((failure) => {
-        reportCommandFailure("[service] failed to load models", failure);
-      });
+    const result = await commands.listModels().result();
+    if (result.status === "error") {
+      reportCommandFailure("[service] failed to load models", result.error);
+    } else {
+      serviceState.models = result.data.filter((entry) => entry.status === "ready");
+      serviceModelsStale = false;
+    }
   }
   // 设备清单会话内只取一次：枚举会打开硬件，每次进页都刷又慢又有电流声；
   // 有缓存直接跳过后端调用，热插拔经下方 `refreshDevices` 手动重取
   if (serviceState.devices.length === 0) {
-    await commands
-      .listInputDevices()
-      .success((devices) => {
-        // 并发竞态下的二次保护：两路同时进首刷时只留第一份结果
-        if (serviceState.devices.length > 0) return;
-        serviceState.devices = devices;
-        // 存量优先：存量仍在设备列表才沿用，否则走默认选中逻辑
-        const stored = loadStoredSelection(SELECTED_DEVICE_STORAGE_KEY);
-        if (stored != null && devices.some((device) => device.id === stored)) {
-          serviceState.selectedDevice = stored;
-          return;
-        }
-        if (
-          serviceState.selectedDevice == null ||
-          !devices.some((device) => device.id === serviceState.selectedDevice)
-        ) {
-          // 默认采用系统默认输入：合成项 → 物理默认标记 → 第 1 个
-          serviceState.selectedDevice =
-            devices.find((device) => device.id === DEFAULT_DEVICE_ID)?.id ??
-            devices.find((device) => device.is_default)?.id ??
-            devices[0]?.id ??
-            null;
-        }
-      })
-      .failed((failure) => {
-        toast.error(m.service_load_devices_failed());
-        reportCommandFailure("[service] failed to load devices", failure);
-      });
+    const result = await commands.listInputDevices().result();
+    if (result.status === "error") {
+      toast.error(m.service_load_devices_failed());
+      reportCommandFailure("[service] failed to load devices", result.error);
+    } else if (serviceState.devices.length === 0) {
+      // 并发竞态下的二次保护：两路同时进首刷时只留第一份结果
+      serviceState.devices = result.data;
+    }
   }
+  await resolveAndPersistModelSelection();
+  await resolveAndPersistDeviceSelection();
   await syncStatus();
 }
 
-/** 手动重取录音设备（热插拔）：录制中禁止，失败提示；成功后补齐默认选中 */
+/** 手动重取录音设备（热插拔）：录制中禁止，失败提示；成功后同步配置选中 */
 export async function refreshDevices(): Promise<void> {
   if (serviceState.recording) return;
-  await commands
-    .listInputDevices()
-    .success((devices) => {
-      serviceState.devices = devices;
-      if (
-        serviceState.selectedDevice == null ||
-        !devices.some((device) => device.id === serviceState.selectedDevice)
-      ) {
-        serviceState.selectedDevice =
-          devices.find((device) => device.id === DEFAULT_DEVICE_ID)?.id ??
-          devices.find((device) => device.is_default)?.id ??
-          devices[0]?.id ??
-          null;
-        persistSelection(SELECTED_DEVICE_STORAGE_KEY, serviceState.selectedDevice);
-      }
-    })
-    .failed((failure) => {
-      toast.error(m.service_load_devices_failed());
-      reportCommandFailure("[service] failed to reload devices", failure);
-    });
+  const result = await commands.listInputDevices().result();
+  if (result.status === "error") {
+    toast.error(m.service_load_devices_failed());
+    reportCommandFailure("[service] failed to reload devices", result.error);
+    return;
+  }
+  serviceState.devices = result.data;
+  await resolveAndPersistDeviceSelection();
 }
 
 /** 启动服务：只接受已选中的就绪模型，成功后同步快照并核验语音键注册 */
@@ -392,29 +428,28 @@ export async function restartService(): Promise<boolean> {
   return started;
 }
 
-/** 选择模型：运行中切模型自动走“停旧启新”串行段，期间整组禁用； 停止态只记录选择，由启动按钮生效。 */
+/** 选择模型：选中项落盘后端配置；运行中切模型自动走“停旧启新”串行段，失败回滚选中项。 */
 export async function selectModel(id: string): Promise<void> {
   // 切换中重复点选直接忽略：先判后写，避免选中态与实际运行长期不一致
   if (serviceState.switching) return;
   const previous = serviceState.selectedModel;
+  if (!(await updateConfig({ service_selected_model: id }))) return;
   serviceState.selectedModel = id;
-  persistSelection(SELECTED_MODEL_STORAGE_KEY, id);
   if (serviceState.status?.state !== "running") return;
+  if (serviceState.status.modelId === id) return;
   serviceState.switching = true;
   try {
     await commands.stopService().result();
-    await commands
-      .startService(id)
-      .success(() => {
-        toast.success(m.service_started());
-      })
-      .failed((failure) => {
-        // 切模型失败回滚选中：状态以实际运行为准，不留“选了但没跑起来”的假象
-        serviceState.selectedModel = previous;
-        persistSelection(SELECTED_MODEL_STORAGE_KEY, previous);
-        toast.error(m.service_start_failed());
-        reportCommandFailure("[service] switch failed", failure);
-      });
+    const started = await commands.startService(id).result();
+    if (started.status === "error") {
+      // 切模型失败回滚选中：状态以实际运行为准，不留“选了但没跑起来”的假象
+      await updateConfig({ service_selected_model: previous ?? "" });
+      serviceState.selectedModel = previous;
+      toast.error(m.service_start_failed());
+      reportCommandFailure("[service] switch failed", started.error);
+    } else {
+      toast.success(m.service_started());
+    }
     await syncStatus();
   } finally {
     serviceState.switching = false;
@@ -455,11 +490,11 @@ async function warnIfShortcutsInactive(): Promise<void> {
   }
 }
 
-/** 选择设备：录制中禁止切换（页面按钮已禁用，此处二次拦截） */
-export function selectDevice(id: string): void {
+/** 选择设备：选中项落盘后端配置；录制中禁止切换（页面按钮已禁用，此处二次拦截） */
+export async function selectDevice(id: string): Promise<void> {
   if (serviceState.recording) return;
+  if (!(await updateConfig({ service_selected_device: id }))) return;
   serviceState.selectedDevice = id;
-  persistSelection(SELECTED_DEVICE_STORAGE_KEY, id);
 }
 
 /** 开始测试录制：服务必须运行中，重复点击直接忽略 */
@@ -674,6 +709,49 @@ export async function handleDirectiveTrigger(): Promise<void> {
     await startTestRecording();
   } finally {
     directiveBusy = false;
+  }
+}
+
+/** 托盘状态同步事件名（与 Rust 侧 `features::tray::TRAY_STATE_CHANGED_EVENT` 同字面量） */
+const TRAY_STATE_CHANGED_EVENT = "asr:tray-state-changed";
+
+/** 托盘状态同步串行标记：短时间多次托盘动作合并为最新一次同步 */
+let traySyncRunning = false;
+let traySyncPending = false;
+
+let trayStateListening = false;
+
+/** 托盘动作后的前端同步：重新水合配置，再刷新选中项与服务状态 */
+export async function handleTrayStateChanged(): Promise<void> {
+  if (traySyncRunning) {
+    traySyncPending = true;
+    return;
+  }
+  traySyncRunning = true;
+  try {
+    do {
+      traySyncPending = false;
+      await hydrateConfig();
+      await refreshServiceData();
+    } while (traySyncPending);
+  } finally {
+    traySyncRunning = false;
+  }
+}
+
+/** 订阅托盘状态同步（全局单例，根布局挂载一次）；非 Tauri 环境无事件可订，失败仅上报不抛错。 */
+export async function listenTrayStateChanged(): Promise<void> {
+  if (trayStateListening) return;
+  try {
+    const { listen } = await import("@tauri-apps/api/event");
+    await listen(TRAY_STATE_CHANGED_EVENT, () => {
+      void handleTrayStateChanged().catch((error: unknown) =>
+        reportCommandFailure("[service] tray state sync failed", error),
+      );
+    });
+    trayStateListening = true;
+  } catch (error) {
+    reportCommandFailure("[service] tray state listener unavailable", error);
   }
 }
 

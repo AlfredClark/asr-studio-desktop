@@ -14,6 +14,7 @@
     listenDirective,
     listenQuickLexicon,
     listenShortcutVoice,
+    listenTrayStateChanged,
   } from "#libs/hooks/service.svelte";
   import { maybeAutoCheckForUpdate } from "#libs/hooks/updater.svelte";
   import ConfirmDialog from "#components/common/confirm-dialog.svelte";
@@ -161,6 +162,13 @@
   $effect(() => {
     void listenDirective().catch((error: unknown) =>
       reportCommandFailure("[service] directive listener failed", error),
+    );
+  });
+
+  // 托盘动作同步：托盘改配置 / 启停服务后重新水合配置与服务状态，主窗口隐藏时也保持同步
+  $effect(() => {
+    void listenTrayStateChanged().catch((error: unknown) =>
+      reportCommandFailure("[service] tray state listener failed", error),
     );
   });
 </script>

@@ -86,6 +86,11 @@ fn lock_recording() -> std::sync::MutexGuard<'static, Option<RecordingSession>> 
     })
 }
 
+/// 当前是否正在录制：托盘设备菜单据此禁用切换
+pub fn is_recording() -> bool {
+    lock_recording().is_some()
+}
+
 /// 解析录制设备：“系统默认”走实时默认输入（跟随系统切换与热插拔），
 /// 其余按设备名精确匹配；插入式设备改名即视为新设备，调用方重枚举即可。
 /// 名为 `default` 的物理设备与合成项同义（ALSA 的 `default` 本就是系统默认 PCM），
@@ -204,7 +209,7 @@ pub fn list_input_devices() -> Vec<AudioDevice> {
 /// 单守卫内检查并占位：两路并发 `start_recording` 不会同时通过检查（TOCTOU 已堵）；
 /// 设备枚举与流构建持锁执行，第二路阻塞等待后见到占位直接拒绝，不会重复建流。
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-pub fn start_recording(device_id: &str) -> anyhow::Result<()> {
+pub fn start_recording(app: &tauri::AppHandle, device_id: &str) -> anyhow::Result<()> {
     let mut guard = lock_recording();
     if guard.is_some() {
         anyhow::bail!("already recording");
@@ -242,6 +247,7 @@ pub fn start_recording(device_id: &str) -> anyhow::Result<()> {
     });
     drop(guard);
     crate::features::indicator::on_recording_started();
+    crate::cores::tray::refresh_menu(app);
     Ok(())
 }
 
@@ -354,7 +360,7 @@ fn build_input_stream(
 
 /// 开始录制；移动端无此能力，直接返回错误
 #[cfg(any(target_os = "android", target_os = "ios"))]
-pub fn start_recording(_device_id: &str) -> anyhow::Result<()> {
+pub fn start_recording(_app: &tauri::AppHandle, _device_id: &str) -> anyhow::Result<()> {
     Err(anyhow::anyhow!("recording is not supported on mobile"))
 }
 
@@ -362,6 +368,8 @@ pub fn start_recording(_device_id: &str) -> anyhow::Result<()> {
 pub fn stop_recording(app: &tauri::AppHandle) -> anyhow::Result<RecordResult> {
     let session = lock_recording().take().context("not recording")?;
     crate::features::indicator::on_recording_stopped();
+    // 录制态结束立即刷新托盘设备菜单，不等存档完成
+    crate::cores::tray::refresh_menu(app);
     let seconds = session.started_at.elapsed().as_secs_f64();
     // 原地取走缓冲：长录制下 `clone` 会瞬间双倍内存
     let samples = session

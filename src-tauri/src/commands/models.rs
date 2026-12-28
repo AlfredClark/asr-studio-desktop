@@ -7,7 +7,9 @@ use crate::features::models::{self, ModelEntry, ModelFileEntry, VerifyReport};
 #[tauri::command]
 #[allow(clippy::needless_pass_by_value)]
 pub fn list_models(app: tauri::AppHandle) -> CommandResult<Vec<ModelEntry>> {
-    Ok(models::list_models(&app))
+    let entries = models::list_models(&app);
+    crate::features::tray::sync_models(&app, &entries);
+    Ok(entries)
 }
 
 /// 下载并解压模型：后台长任务，进度经事件推送；同模型并发直接拒绝

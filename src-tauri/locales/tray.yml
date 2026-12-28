@@ -12,3 +12,39 @@ tray:
   recording_tooltip:
     en: ASR Studio — Recording…
     zh-CN: ASR Studio — 正在录制…
+  start_service:
+    en: Start service
+    zh-CN: 启动服务
+  stop_service:
+    en: Stop service
+    zh-CN: 关闭服务
+  starting_service:
+    en: Starting…
+    zh-CN: 正在启动…
+  models:
+    en: Recognition model
+    zh-CN: 识别模型
+  devices:
+    en: Microphone
+    zh-CN: 录音设备
+  outputs:
+    en: Output method
+    zh-CN: 输出方式
+  no_models:
+    en: No models available
+    zh-CN: 暂无可用模型
+  no_devices:
+    en: No devices available
+    zh-CN: 无可用设备
+  device_system_default:
+    en: System default
+    zh-CN: 系统默认
+  output_paste:
+    en: Simulate paste
+    zh-CN: 模拟粘贴
+  output_clipboard:
+    en: Write to clipboard
+    zh-CN: 写入剪贴板
+  output_ime:
+    en: Simulate typing
+    zh-CN: 模拟输入法

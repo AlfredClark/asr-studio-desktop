@@ -912,6 +912,8 @@ pub fn delete_model(app: &tauri::AppHandle, id: &str) -> anyhow::Result<()> {
     if dir.is_dir() {
         std::fs::remove_dir_all(&dir).context("failed to remove model dir")?;
     }
+    crate::features::tray::invalidate_models();
+    crate::cores::tray::refresh_menu(app);
     Ok(())
 }
 
@@ -923,6 +925,7 @@ pub fn set_custom_model_dir(
     path: Option<&str>,
 ) -> anyhow::Result<crate::cores::config::Config> {
     find_spec(id).context("unknown model id")?;
+    crate::features::tray::invalidate_models();
     crate::cores::config::set_custom_model_dir(app, id, path)
 }
 
@@ -958,6 +961,8 @@ pub async fn download_model(app: &tauri::AppHandle, id: &str) -> anyhow::Result<
         let handle = tokio::spawn(async move {
             let result = download_with_retry(&app_owned, spec).await;
             lock_downloads().remove(spec.id);
+            crate::features::tray::invalidate_models();
+            crate::cores::tray::refresh_menu(&app_owned);
             let _ = tx.send(result);
         });
         running.insert(spec.id, handle.abort_handle());

@@ -281,17 +281,36 @@ async fn start_external(app: &tauri::AppHandle, model_id: &str) -> anyhow::Resul
             generation,
         });
     }
-    let report = crate::features::models::verify_model(app, spec.id)?;
+    crate::cores::tray::refresh_menu(app);
+    let report = match crate::features::models::verify_model(app, spec.id) {
+        Ok(report) => report,
+        Err(err) => {
+            clear_placeholder_and_refresh(app, generation);
+            return Err(err);
+        }
+    };
     if report.status != crate::features::models::ModelStatus::Ready {
-        clear_placeholder(generation);
+        clear_placeholder_and_refresh(app, generation);
         anyhow::bail!("model is not ready, download and verify it first");
     }
-    let dir = crate::features::models::resolve_model_dir(app, spec)?;
-    let log_path = app
+    let dir = match crate::features::models::resolve_model_dir(app, spec) {
+        Ok(dir) => dir,
+        Err(err) => {
+            clear_placeholder_and_refresh(app, generation);
+            return Err(err);
+        }
+    };
+    let log_path = match app
         .path()
         .app_data_dir()
-        .context("failed to resolve app data dir")?
-        .join(crate::features::external::SERVER_LOG_FILE_NAME);
+        .context("failed to resolve app data dir")
+    {
+        Ok(path) => path.join(crate::features::external::SERVER_LOG_FILE_NAME),
+        Err(err) => {
+            clear_placeholder_and_refresh(app, generation);
+            return Err(err);
+        }
+    };
     let args = crate::features::external::build_server_args(
         spec, &dir, language, threads, provider, port, &log_path,
     );
@@ -299,7 +318,7 @@ async fn start_external(app: &tauri::AppHandle, model_id: &str) -> anyhow::Resul
     if let Err(err) =
         crate::features::external::spawn_and_wait_ready(&program, &args, port, &log_path).await
     {
-        clear_placeholder(generation);
+        clear_placeholder_and_refresh(app, generation);
         return Err(err);
     }
     let load_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
@@ -321,6 +340,7 @@ async fn start_external(app: &tauri::AppHandle, model_id: &str) -> anyhow::Resul
     crate::cores::shortcut::set_quick_lexicon_active(app, true);
     crate::cores::shortcut::set_directive_active(app, true);
     crate::features::indicator::on_service_started(app);
+    crate::cores::tray::refresh_menu(app);
     Ok(())
 }
 
@@ -356,13 +376,26 @@ async fn start_internal(app: &tauri::AppHandle, model_id: &str) -> anyhow::Resul
             generation,
         });
     }
-    let report = crate::features::models::verify_model(app, spec.id)?;
+    crate::cores::tray::refresh_menu(app);
+    let report = match crate::features::models::verify_model(app, spec.id) {
+        Ok(report) => report,
+        Err(err) => {
+            clear_placeholder_and_refresh(app, generation);
+            return Err(err);
+        }
+    };
     if report.status != crate::features::models::ModelStatus::Ready {
-        clear_placeholder(generation);
+        clear_placeholder_and_refresh(app, generation);
         anyhow::bail!("model is not ready, download and verify it first");
     }
 
-    let dir = crate::features::models::resolve_model_dir(app, spec)?;
+    let dir = match crate::features::models::resolve_model_dir(app, spec) {
+        Ok(dir) => dir,
+        Err(err) => {
+            clear_placeholder_and_refresh(app, generation);
+            return Err(err);
+        }
+    };
     let config = build_recognizer_config(spec, &dir, language);
     let started = std::time::Instant::now();
     let mut load_task =
@@ -373,21 +406,26 @@ async fn start_internal(app: &tauri::AppHandle, model_id: &str) -> anyhow::Resul
     )
     .await
     {
-        join.context("recognizer load task failed")?
-            .context("failed to create recognizer")
+        match join {
+            Ok(result) => result.context("failed to create recognizer"),
+            Err(err) => {
+                clear_placeholder_and_refresh(app, generation);
+                return Err(err).context("recognizer load task failed");
+            }
+        }
     } else {
         // 超时不抛弃后台线程：分离等待其结束再丢弃句柄，避免阻塞线程泄漏识别器内存
         tokio::spawn(async move {
             let _ = load_task.await;
         });
-        clear_placeholder(generation);
+        clear_placeholder_and_refresh(app, generation);
         anyhow::bail!("recognizer load timed out after {LOAD_TIMEOUT_SECS}s");
     };
     let recognizer = match load_outcome {
         Ok(recognizer) => recognizer,
         // 加载失败清占位：否则快照永远停在 `Starting`，前端切模型与启动按钮持续被禁
         Err(err) => {
-            clear_placeholder(generation);
+            clear_placeholder_and_refresh(app, generation);
             return Err(err);
         }
     };
@@ -413,6 +451,7 @@ async fn start_internal(app: &tauri::AppHandle, model_id: &str) -> anyhow::Resul
     crate::cores::shortcut::set_quick_lexicon_active(app, true);
     crate::cores::shortcut::set_directive_active(app, true);
     crate::features::indicator::on_service_started(app);
+    crate::cores::tray::refresh_menu(app);
     Ok(())
 }
 
@@ -434,6 +473,7 @@ pub fn stop(app: &tauri::AppHandle) {
     crate::cores::shortcut::set_quick_lexicon_active(app, false);
     crate::cores::shortcut::set_directive_active(app, false);
     crate::features::indicator::on_service_stopped();
+    crate::cores::tray::refresh_menu(app);
 }
 
 /// 按服务运行态对账语音快捷键注册：配置更新（改键 / 清空 / 重置）后由命令层调用，
@@ -633,6 +673,13 @@ fn clear_placeholder(generation: u64) {
     if is_mine {
         *guard = None;
     }
+}
+
+/// 启动失败收尾：清占位并刷新托盘菜单，避免菜单停在“正在启动…”
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn clear_placeholder_and_refresh(app: &tauri::AppHandle, generation: u64) {
+    clear_placeholder(generation);
+    crate::cores::tray::refresh_menu(app);
 }
 
 /// 排队/转写超时的错误口径：停止态报“未运行”，运行态才报忙，避免误导等待

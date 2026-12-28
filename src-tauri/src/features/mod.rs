@@ -15,3 +15,4 @@ pub mod lexicon;
 pub mod models;
 pub mod number_conversion;
 pub mod output;
+pub mod tray;

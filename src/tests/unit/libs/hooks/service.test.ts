@@ -11,6 +11,7 @@ import {
   handleDirectiveTrigger,
   handleQuickLexiconTrigger,
   handleShortcutTrigger,
+  handleTrayStateChanged,
   invalidateServiceModels,
   isServiceHistoryFilter,
   isTranscribeBusyFailure,
@@ -51,6 +52,8 @@ vi.mock("#libs/commands", () => ({
     quickAddSelectionToLexicon: vi.fn(),
     replayDirective: vi.fn(),
     notifyDirectiveExecuted: vi.fn(),
+    updateConfig: vi.fn(),
+    getConfig: vi.fn(),
   },
 }));
 
@@ -210,6 +213,21 @@ beforeEach(() => {
   );
   mocked.notifyDirectiveExecuted.mockReturnValue(
     fakeCommand({ status: "ok", data: null }) as never,
+  );
+  mocked.updateConfig.mockImplementation((patch: Record<string, unknown>) => {
+    const next = {
+      ...(configState.value ?? {}),
+      ...patch,
+    } as unknown as AppConfig;
+    return fakeCommand({ status: "ok", data: next }) as never;
+  });
+  mocked.getConfig.mockImplementation(() =>
+    configState.value == null
+      ? (fakeCommand({
+          status: "error",
+          error: { kind: "Internal", message: "config not hydrated" },
+        }) as never)
+      : (fakeCommand({ status: "ok", data: configState.value }) as never),
   );
   refreshDirectivesMock.mockResolvedValue(true);
   suggestDirectivePinyinMock.mockResolvedValue("da kai ji shi ben");
@@ -393,13 +411,14 @@ describe("识别服务状态", () => {
     expect(mocked.startService).not.toHaveBeenCalled();
   });
 
-  it("录制中切换设备被拦截", () => {
+  it("录制中切换设备被拦截", async () => {
     serviceState.recording = true;
     serviceState.selectedDevice = device.id;
 
-    selectDevice("1");
+    await selectDevice("1");
 
     expect(serviceState.selectedDevice).toBe(device.id);
+    expect(mocked.updateConfig).not.toHaveBeenCalled();
   });
 
   it("完整测试链路回写结果", async () => {
@@ -942,34 +961,76 @@ describe("选中持久化", () => {
     expect(loadStoredSelection(SELECTED_MODEL_STORAGE_KEY)).toBeNull();
   });
 
-  it("水合采用有效存量，无效存量回落首选项", async () => {
-    stubStorage({ [SELECTED_MODEL_STORAGE_KEY]: model.id });
+  it("水合采用有效存量并迁移到后端配置，随后清理存量键", async () => {
+    const { removeItem } = stubStorage({ [SELECTED_MODEL_STORAGE_KEY]: model.id });
     await refreshServiceData();
     expect(serviceState.selectedModel).toBe(model.id);
-    vi.unstubAllGlobals();
-
-    stubStorage({ [SELECTED_MODEL_STORAGE_KEY]: "deleted-model" });
-    await refreshServiceData();
-    expect(serviceState.selectedModel).toBe(model.id);
+    expect(mocked.updateConfig).toHaveBeenCalledWith({ service_selected_model: model.id });
+    expect(removeItem).toHaveBeenCalledWith(SELECTED_MODEL_STORAGE_KEY);
   });
 
-  it("水合采用有效存量设备", async () => {
-    stubStorage({ [SELECTED_DEVICE_STORAGE_KEY]: device.id });
+  it("存量无效时回落首选项并清理存量键", async () => {
+    const { removeItem } = stubStorage({ [SELECTED_MODEL_STORAGE_KEY]: "deleted-model" });
+    await refreshServiceData();
+    expect(serviceState.selectedModel).toBe(model.id);
+    expect(mocked.updateConfig).toHaveBeenCalledWith({ service_selected_model: model.id });
+    expect(removeItem).toHaveBeenCalledWith(SELECTED_MODEL_STORAGE_KEY);
+  });
+
+  it("配置优先于存量，存量键被清理", async () => {
+    configState.value = {
+      service_selected_model: "other-model",
+      service_selected_device: device.id,
+    } as AppConfig;
+    const other = { ...model, id: "other-model" };
+    mocked.listModels.mockReturnValue(fakeCommand({ status: "ok", data: [model, other] }) as never);
+    const { removeItem } = stubStorage({
+      [SELECTED_MODEL_STORAGE_KEY]: model.id,
+      [SELECTED_DEVICE_STORAGE_KEY]: "legacy-mic",
+    });
+
+    await refreshServiceData();
+
+    expect(serviceState.selectedModel).toBe("other-model");
+    expect(removeItem).toHaveBeenCalledWith(SELECTED_MODEL_STORAGE_KEY);
+    expect(removeItem).toHaveBeenCalledWith(SELECTED_DEVICE_STORAGE_KEY);
+  });
+
+  it("水合采用有效存量设备并迁移到后端配置", async () => {
+    const { removeItem } = stubStorage({ [SELECTED_DEVICE_STORAGE_KEY]: device.id });
     await refreshServiceData();
     expect(serviceState.selectedDevice).toBe(device.id);
+    expect(mocked.updateConfig).toHaveBeenCalledWith({ service_selected_device: device.id });
+    expect(removeItem).toHaveBeenCalledWith(SELECTED_DEVICE_STORAGE_KEY);
   });
 
-  it("选模型与选设备即时落盘", async () => {
-    const { setItem } = stubStorage();
+  it("选模型与选设备写后端配置", async () => {
+    stubStorage();
     await refreshServiceData();
+    mocked.updateConfig.mockClear();
+
     await selectModel(model.id);
-    expect(setItem).toHaveBeenCalledWith(SELECTED_MODEL_STORAGE_KEY, model.id);
-    selectDevice(device.id);
-    expect(setItem).toHaveBeenCalledWith(SELECTED_DEVICE_STORAGE_KEY, device.id);
+    expect(mocked.updateConfig).toHaveBeenCalledWith({ service_selected_model: model.id });
+
+    await selectDevice(device.id);
+    expect(mocked.updateConfig).toHaveBeenCalledWith({ service_selected_device: device.id });
   });
 
-  it("切模型失败回滚落盘", async () => {
-    const { setItem } = stubStorage();
+  it("选模型写配置失败不改内存选中", async () => {
+    configState.value = null;
+    serviceState.selectedModel = model.id;
+    mocked.updateConfig.mockReturnValue(
+      fakeCommand({ status: "error", error: { kind: "Internal", message: "boom" } }) as never,
+    );
+
+    await selectModel("other-model");
+
+    expect(serviceState.selectedModel).toBe(model.id);
+    expect(mocked.stopService).not.toHaveBeenCalled();
+  });
+
+  it("切模型失败回滚配置与内存选中", async () => {
+    stubStorage();
     runningStatus();
     serviceState.status = { state: "running", modelId: model.id, loadMs: 800, backend: "internal" };
     serviceState.selectedModel = model.id;
@@ -978,6 +1039,30 @@ describe("选中持久化", () => {
     );
     await selectModel("other-model");
     expect(serviceState.selectedModel).toBe(model.id);
-    expect(setItem).toHaveBeenLastCalledWith(SELECTED_MODEL_STORAGE_KEY, model.id);
+    expect(mocked.updateConfig).toHaveBeenLastCalledWith({ service_selected_model: model.id });
+  });
+});
+
+describe("托盘状态同步", () => {
+  it("重新水合配置并同步选中与服务状态", async () => {
+    const other = { ...model, id: "qwen3-0.6b-int8", display_name: "Qwen3" };
+    mocked.listModels.mockReturnValue(fakeCommand({ status: "ok", data: [model, other] }) as never);
+    mocked.listInputDevices.mockReturnValue(
+      fakeCommand({
+        status: "ok",
+        data: [device, { id: "1", name: "USB Mic", is_default: false }],
+      }) as never,
+    );
+    configState.value = {
+      service_selected_model: other.id,
+      service_selected_device: "1",
+    } as AppConfig;
+
+    await handleTrayStateChanged();
+
+    expect(mocked.getConfig).toHaveBeenCalled();
+    expect(serviceState.selectedModel).toBe(other.id);
+    expect(serviceState.selectedDevice).toBe("1");
+    expect(serviceState.status?.state).toBe("stopped");
   });
 });

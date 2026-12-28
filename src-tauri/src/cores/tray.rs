@@ -1,4 +1,7 @@
-//! 系统托盘：图标 + 双菜单项（显示/隐藏、退出），菜单文案跟随界面语言。
+//! 系统托盘基础设施：图标显隐、tooltip、录制态与菜单安装/刷新。
+//!
+//! 菜单内容由业务层注册的回调提供（见 `features::tray`），本模块只负责 Tauri 托盘
+//! 生命周期与通用交互；这样 `cores` 不需要反向依赖 `features`。
 //!
 //! 交互约定：左键只做显示（幂等，已在前台则无操作），右键弹菜单；
 //! 菜单 `显示/隐藏` 保留显隐切换，图标点击永不隐藏窗口，避免左键误触藏窗。
@@ -7,6 +10,8 @@
 //! 开关控制图标显隐，关闭行为由 `config::coerce_patch` 规整：托盘关闭时“最小化到托盘”
 //! 无处可去，落盘前已回落弹窗提示，此处只读生效值，不做二次决策。
 
+use std::sync::Mutex;
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use rust_i18n::t;
@@ -16,9 +21,39 @@ use tauri::{AppHandle, Manager};
 /// 多应用同机共存时 D-Bus `StatusNotifier` 按此 `Id` 区分，必须每应用唯一。
 const TRAY_ID: &str = "asr-studio-tray";
 /// 显示/隐藏菜单项 id
-const MENU_TOGGLE: &str = "tray-toggle";
+pub const MENU_TOGGLE: &str = "tray-toggle";
 /// 退出菜单项 id
-const MENU_QUIT: &str = "tray-quit";
+pub const MENU_QUIT: &str = "tray-quit";
+
+/// 业务菜单构建回调：由 `features::tray` 在启动阶段注册
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub type TrayMenuBuilder = fn(&AppHandle) -> anyhow::Result<tauri::menu::Menu<tauri::Wry>>;
+/// 业务菜单项点击回调：只处理 `MENU_TOGGLE` / `MENU_QUIT` 之外的 id
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub type TrayMenuEventHandler = fn(&AppHandle, &str);
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+struct TrayCallbacks {
+    build_menu: TrayMenuBuilder,
+    on_menu_event: TrayMenuEventHandler,
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+static TRAY_CALLBACKS: OnceLock<TrayCallbacks> = OnceLock::new();
+
+/// 注册业务菜单构建与点击回调；必须在 `setup` 前调用，重复注册仅记日志
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub fn register_menu_callbacks(build_menu: TrayMenuBuilder, on_menu_event: TrayMenuEventHandler) {
+    if TRAY_CALLBACKS
+        .set(TrayCallbacks {
+            build_menu,
+            on_menu_event,
+        })
+        .is_err()
+    {
+        log::warn!("tray menu callbacks already registered, keeping existing callbacks");
+    }
+}
 
 /// 托盘图标资源：专用 `tray.png`（由 `64x64.png` 复制而来，独立演进不跟随打包图标），
 /// 编译期打进二进制，不走 `resources` 配置，
@@ -33,12 +68,22 @@ const TRAY_RECORDING_ICON_BYTES: &[u8] = include_bytes!("../../icons/tray-record
 /// 录制指示是否激活：语言切换重建菜单时据此恢复对应图标与 tooltip
 static RECORDING_ACTIVE: AtomicBool = AtomicBool::new(false);
 
+/// 主线程 id：托盘方法内部经 `run_on_main_thread_blocking` 回主线程执行，
+/// 若当前已在主线程直接调用会自锁，刷新菜单时据此改走后台线程
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+static MAIN_THREAD_ID: OnceLock<std::thread::ThreadId> = OnceLock::new();
+
+/// 菜单刷新串行锁：后台刷新线程与事件路径并发时保证同一时刻只替换一次菜单
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+static MENU_REFRESH_LOCK: Mutex<()> = Mutex::new(());
+
 /// 构建托盘图标：菜单文案按当前运行时语言生成；开关只控制显隐，图标常驻。
 /// 托盘构建失败仅记日志（窗口照常可用，托盘相关入口自动降级为空操作）。
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub fn setup(app: &tauri::App) {
     use tauri::{image::Image, tray::TrayIconBuilder};
 
+    let _ = MAIN_THREAD_ID.set(std::thread::current().id());
     let handle = app.handle();
     let icon = match Image::from_bytes(TRAY_ICON_BYTES) {
         Ok(icon) => icon,
@@ -47,7 +92,11 @@ pub fn setup(app: &tauri::App) {
             return;
         }
     };
-    let menu = match build_menu(handle) {
+    let Some(callbacks) = TRAY_CALLBACKS.get() else {
+        log::error!("failed to build tray menu: menu callbacks not registered");
+        return;
+    };
+    let menu = match (callbacks.build_menu)(handle) {
         Ok(menu) => menu,
         Err(err) => {
             log::error!("failed to build tray menu: {err:#}");
@@ -77,16 +126,6 @@ pub fn setup(app: &tauri::App) {
     }
 }
 
-/// 构建托盘菜单：文案每次按当前语言生成，重建即换语言，无需比对 diff
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-fn build_menu(app: &AppHandle) -> anyhow::Result<tauri::menu::Menu<tauri::Wry>> {
-    use tauri::menu::{MenuBuilder, MenuItemBuilder};
-
-    let toggle = MenuItemBuilder::with_id(MENU_TOGGLE, t!("tray.toggle")).build(app)?;
-    let quit = MenuItemBuilder::with_id(MENU_QUIT, t!("tray.quit")).build(app)?;
-    Ok(MenuBuilder::new(app).items(&[&toggle, &quit]).build()?)
-}
-
 /// 托盘菜单事件：切换主窗口显隐，真退出进程（`hide` 只藏窗口，不断进程）；
 ///
 /// 退出走 `quit_app` 统一漏斗：先查杀受管外部子进程（`cores` 不得依赖 `features`，
@@ -101,7 +140,13 @@ fn on_menu_event(app: &AppHandle, event: tauri::menu::MenuEvent) {
             crate::cores::supervised_child::kill_child();
             crate::cores::system::quit_app(app);
         }
-        other => log::warn!("unhandled tray menu item: {other}"),
+        other => {
+            if let Some(callbacks) = TRAY_CALLBACKS.get() {
+                (callbacks.on_menu_event)(app, other);
+            } else {
+                log::warn!("unhandled tray menu item: {other}");
+            }
+        }
     }
 }
 
@@ -174,13 +219,39 @@ pub fn set_visible(app: &AppHandle, visible: bool) {
     }
 }
 
-/// 用当前语言重建托盘菜单文案；托盘不存在时静默跳过
+/// 用业务层回调重建托盘菜单快照；托盘不存在或回调未注册时静默跳过
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-pub fn refresh_texts(app: &AppHandle) {
+pub fn refresh_menu(app: &AppHandle) {
+    // 托盘 API 会阻塞等待主线程执行；已在主线程时转交后台线程，避免自锁
+    if MAIN_THREAD_ID
+        .get()
+        .is_some_and(|main| *main == std::thread::current().id())
+    {
+        let app = app.clone();
+        if let Err(err) = std::thread::Builder::new()
+            .name("tray-menu-refresh".into())
+            .spawn(move || refresh_menu_now(&app))
+        {
+            log::warn!("failed to spawn tray menu refresh thread: {err:#}");
+        }
+        return;
+    }
+    refresh_menu_now(app);
+}
+
+/// 实际重建并安装菜单快照：调用方不得持有主线程（见 `refresh_menu`）
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn refresh_menu_now(app: &AppHandle) {
+    let _guard = MENU_REFRESH_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let Some(tray) = app.tray_by_id(TRAY_ID) else {
         return;
     };
-    let menu = match build_menu(app) {
+    let Some(callbacks) = TRAY_CALLBACKS.get() else {
+        return;
+    };
+    let menu = match (callbacks.build_menu)(app) {
         Ok(menu) => menu,
         Err(err) => {
             log::warn!("failed to rebuild tray menu: {err:#}");
@@ -241,7 +312,7 @@ pub fn set_visible(_app: &AppHandle, _visible: bool) {}
 
 /// 移动端无系统托盘：以下皆为空操作，保证 `config` 副作用调用方无需 `cfg` 分支
 #[cfg(any(target_os = "android", target_os = "ios"))]
-pub fn refresh_texts(_app: &AppHandle) {}
+pub fn refresh_menu(_app: &AppHandle) {}
 
 /// 移动端无系统托盘：以下皆为空操作，保证 `config` 副作用调用方无需 `cfg` 分支
 #[cfg(any(target_os = "android", target_os = "ios"))]

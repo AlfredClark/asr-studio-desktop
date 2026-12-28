@@ -71,6 +71,8 @@ const defaults: Config_Serialize = {
   show_directive_notice: true,
   asr_language: "chinese",
   service_mode: "internal",
+  service_selected_model: "",
+  service_selected_device: "",
   service_server_path: "",
   service_port: 6006,
   service_threads: 0,

@@ -333,6 +333,10 @@ export type ConfigPatch_Deserialize = {
 	asr_language?: AsrLanguage | null,
 	/**  服务模式（内部 / 本机外部服务） */
 	service_mode?: ServiceMode | null,
+	/**  选中识别模型 id（空串表示未指定） */
+	service_selected_model?: string | null,
+	/**  选中录音设备 id（空串表示未指定） */
+	service_selected_device?: string | null,
 	/**  外部服务程序路径（空串表示未指定） */
 	service_server_path?: string | null,
 	/**  外部服务端口 */
@@ -415,6 +419,10 @@ export type ConfigPatch_Serialize = {
 	asr_language: AsrLanguage | null,
 	/**  服务模式（内部 / 本机外部服务） */
 	service_mode: ServiceMode | null,
+	/**  选中识别模型 id（空串表示未指定） */
+	service_selected_model: string | null,
+	/**  选中录音设备 id（空串表示未指定） */
+	service_selected_device: string | null,
 	/**  外部服务程序路径（空串表示未指定） */
 	service_server_path: string | null,
 	/**  外部服务端口 */
@@ -515,6 +523,10 @@ export type Config_Deserialize = {
 	asr_language?: AsrLanguage,
 	/**  服务模式：缺失、类型不符或无法识别时回落内部服务，绝不让整包解析失败 */
 	service_mode?: ServiceMode,
+	/**  选中识别模型 id：缺失或类型不符时回落空串（未指定） */
+	service_selected_model?: string,
+	/**  选中录音设备 id：缺失或类型不符时回落空串（未指定） */
+	service_selected_device?: string,
 	/**  外部服务程序路径：缺失或类型不符时回落空串（未指定） */
 	service_server_path?: string,
 	/**  外部服务端口：缺失、类型不符或非法时回落默认端口 */
@@ -615,6 +627,10 @@ export type Config_Serialize = {
 	asr_language: AsrLanguage,
 	/**  服务模式：缺失、类型不符或无法识别时回落内部服务，绝不让整包解析失败 */
 	service_mode: ServiceMode,
+	/**  选中识别模型 id：缺失或类型不符时回落空串（未指定） */
+	service_selected_model: string,
+	/**  选中录音设备 id：缺失或类型不符时回落空串（未指定） */
+	service_selected_device: string,
 	/**  外部服务程序路径：缺失或类型不符时回落空串（未指定） */
 	service_server_path: string,
 	/**  外部服务端口：缺失、类型不符或非法时回落默认端口 */

@@ -42,6 +42,8 @@ pub fn run() {
         .with_deep_link()
         .invoke_handler(specta_builder.invoke_handler())
         .setup(move |app| {
+            // 托盘菜单回调须在 cores::setup（内含 tray::setup）前注册
+            features::tray::register_callbacks();
             cores::setup(app, &specta_builder)?;
             plugins::setup(app);
             features::indicator::init(app.handle());

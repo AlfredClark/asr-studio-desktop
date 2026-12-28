@@ -7,8 +7,11 @@ use crate::features::output::{self, OutputReport};
 
 /// 列出输入设备；无设备返回空（前端展示“无可用设备”而非报错）
 #[tauri::command]
-pub fn list_input_devices() -> CommandResult<Vec<AudioDevice>> {
-    Ok(audio::list_input_devices())
+#[allow(clippy::needless_pass_by_value)]
+pub fn list_input_devices(app: tauri::AppHandle) -> CommandResult<Vec<AudioDevice>> {
+    let devices = audio::list_input_devices();
+    crate::features::tray::sync_devices(&app, &devices);
+    Ok(devices)
 }
 
 /// 启动识别服务：模型须已下载校验；同服重复启动直接拒绝
@@ -35,8 +38,8 @@ pub fn service_status() -> CommandResult<ServiceStatus> {
 /// 开始录制：设备不存在或已在录制则报错
 #[tauri::command]
 #[allow(clippy::needless_pass_by_value)]
-pub fn start_recording(device_id: String) -> CommandResult<()> {
-    Ok(audio::start_recording(&device_id)?)
+pub fn start_recording(app: tauri::AppHandle, device_id: String) -> CommandResult<()> {
+    Ok(audio::start_recording(&app, &device_id)?)
 }
 
 /// 结束录制并存档到 `records/`；未在录制则报错
