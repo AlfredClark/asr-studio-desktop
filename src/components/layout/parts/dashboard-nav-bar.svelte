@@ -19,23 +19,25 @@
 
 <nav class={cn("flex flex-col gap-1 p-2")}>
   {#each NAV_TABS as tab (tab.path)}
-    {@const Icon = tab.icon}
-    {@const current = resolveNavCurrent(tab.path, pathname)}
-    {@const active = current !== undefined}
+    {const Icon = $derived(tab.icon)}
+    {const current = $derived(resolveNavCurrent(tab.path, pathname))}
+    {const active = $derived(current !== undefined)}
     <Tooltip.Root>
       <Tooltip.Trigger>
         {#snippet child({ props })}
-          {@const mergedProps = mergeProps(
-            {
-              class: cn(
-                buttonVariants({ variant: active ? "secondary" : "ghost" }),
-                "w-full justify-start gap-2",
-                compact && "justify-center px-0",
-              ),
-              "aria-current": current,
-              onclick: () => void goto(resolve(resolveNavPath(tab.path))),
-            },
-            props,
+          {const mergedProps = $derived(
+            mergeProps(
+              {
+                class: cn(
+                  buttonVariants({ variant: active ? "secondary" : "ghost" }),
+                  "w-full justify-start gap-2",
+                  compact && "justify-center px-0",
+                ),
+                "aria-current": current,
+                onclick: () => void goto(resolve(resolveNavPath(tab.path))),
+              },
+              props,
+            ),
           )}
           <button {...mergedProps}>
             <Icon />

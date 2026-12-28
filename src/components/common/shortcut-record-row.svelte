@@ -31,10 +31,7 @@
   /** 保存中：禁用录制按钮与清除按钮，避免重复提交 */
   let saving = $state(false);
 
-  /**
-   * 配置键：`quick_open` 走快速显示，`voice` 走语音识别，`quick_lexicon` 走快捷词库，`directive`
-   * 走语音指令
-   */
+  /** 配置键：`quick_open` 走快速显示，`voice` 走语音识别，`quick_lexicon` 走快捷词库，`directive` 走语音指令 */
   const configKey = $derived(
     kind === "voice"
       ? "shortcut_voice"

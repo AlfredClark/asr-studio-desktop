@@ -77,9 +77,9 @@
 </script>
 
 {#snippet capButton(cap: KeyCap, style: string, stretched: boolean)}
-  {@const pressed = heldKeys.has(cap.id)}
-  {@const current = currentKey === cap.id || markedKeys.has(cap.id)}
-  {@const unsupported = interactive && isUnsupported(cap)}
+  {const pressed = $derived(heldKeys.has(cap.id))}
+  {const current = $derived(currentKey === cap.id || markedKeys.has(cap.id))}
+  {const unsupported = $derived(interactive && isUnsupported(cap))}
   <Button
     variant={pressed ? "default" : "outline"}
     size="sm"

@@ -21,7 +21,8 @@ workspace = true
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-tauri = { version = "2", features = ["tray-icon", "image-png"] }
+# linux-ksni：Linux 托盘改用纯 Rust 的 StatusNotifierItem D-Bus 后端，避开 libayatana-appindicator 运行时弃用警告
+tauri = { version = "2", features = ["tray-icon", "image-png", "linux-ksni"] }
 tauri-plugin-opener = "2"
 tauri-plugin-store = "2"
 tauri-plugin-log = "2"

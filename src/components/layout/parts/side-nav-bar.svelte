@@ -16,8 +16,8 @@
 
 <SidebarMenu class={cn("gap-1 px-2")}>
   {#each NAV_TABS as tab (tab.path)}
-    {@const Icon = tab.icon}
-    {@const current = resolveNavCurrent(tab.path, pathname)}
+    {const Icon = $derived(tab.icon)}
+    {const current = $derived(resolveNavCurrent(tab.path, pathname))}
     <SidebarMenuItem>
       <SidebarMenuButton
         isActive={current !== undefined}

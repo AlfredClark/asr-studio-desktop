@@ -32,11 +32,10 @@
 
 <div class="flex items-center gap-3">
   <span
-    class="flex size-6 shrink-0 items-center justify-center rounded-full text-xs font-medium tabular-nums"
-    class:bg-primary={done}
-    class:text-primary-foreground={done}
-    class:bg-muted={!done}
-    class:text-muted-foreground={!done}
+    class={[
+      "flex size-6 shrink-0 items-center justify-center rounded-full text-xs font-medium tabular-nums",
+      done ? "bg-primary text-primary-foreground" : "bg-muted text-muted-foreground",
+    ]}
     aria-hidden="true"
   >
     {index}

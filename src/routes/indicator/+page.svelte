@@ -54,8 +54,10 @@
 
 <main
   data-hud-theme={theme}
-  class="flex h-screen w-screen items-center justify-center overflow-hidden"
-  class:bg-hud-surface-solid={opaque}
+  class={[
+    "flex h-screen w-screen items-center justify-center overflow-hidden",
+    opaque && "bg-hud-surface-solid",
+  ]}
 >
   {#if activity}
     <RecordingIndicatorPill

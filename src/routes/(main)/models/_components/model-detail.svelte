@@ -284,9 +284,9 @@
           </div>
           <ul class="mt-1 flex flex-col">
             {#each files as file (file.path)}
-              {@const segments = file.path.split("/")}
-              {@const depth = segments.length - 1}
-              {@const name = segments[segments.length - 1] ?? file.path}
+              {const segments = $derived(file.path.split("/"))}
+              {const depth = $derived(segments.length - 1)}
+              {const name = $derived(segments[segments.length - 1] ?? file.path)}
               {#if !isHidden(file.path)}
                 <li>
                   {#if file.is_dir}

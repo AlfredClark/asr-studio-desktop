@@ -133,7 +133,7 @@ jobs:
         # toolchain 版本必须与 rust-toolchain.toml 保持一致
         uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: 1.100.1
+          toolchain: 1.101.0
           components: rustfmt, clippy
 
       - name: Cache

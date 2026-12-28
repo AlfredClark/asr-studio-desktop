@@ -18,8 +18,8 @@
     )}
   >
     {#each NAV_TABS as tab (tab.path)}
-      {@const Icon = tab.icon}
-      {@const current = resolveNavCurrent(tab.path, pathname)}
+      {const Icon = $derived(tab.icon)}
+      {const current = $derived(resolveNavCurrent(tab.path, pathname))}
       <a
         href={resolve(resolveNavPath(tab.path))}
         aria-current={current}

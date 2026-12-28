@@ -53,22 +53,24 @@
             <Tooltip.Root>
               <Tooltip.Trigger>
                 {#snippet child({ props })}
-                  {@const mergedProps = mergeProps(
-                    {
-                      class: cn(
-                        buttonVariants({ variant: "ghost" }),
-                        "w-full justify-start gap-2",
-                        collapsed && "justify-center px-0",
-                      ),
-                      // 不写 aria-expanded：ghost 变体会给展开态加选中底色，与“中性开关”语义冲突
-                      "aria-label": collapsed
-                        ? m.dashboard_toggle_expand()
-                        : m.dashboard_toggle_collapse(),
-                      onclick: () => {
-                        setDashboardCollapsed(!collapsed);
+                  {const mergedProps = $derived(
+                    mergeProps(
+                      {
+                        class: cn(
+                          buttonVariants({ variant: "ghost" }),
+                          "w-full justify-start gap-2",
+                          collapsed && "justify-center px-0",
+                        ),
+                        // 不写 aria-expanded：ghost 变体会给展开态加选中底色，与“中性开关”语义冲突
+                        "aria-label": collapsed
+                          ? m.dashboard_toggle_expand()
+                          : m.dashboard_toggle_collapse(),
+                        onclick: () => {
+                          setDashboardCollapsed(!collapsed);
+                        },
                       },
-                    },
-                    props,
+                      props,
+                    ),
                   )}
                   <button {...mergedProps}>
                     {#if collapsed}

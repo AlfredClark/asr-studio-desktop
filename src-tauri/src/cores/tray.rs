@@ -106,7 +106,7 @@ fn on_menu_event(app: &AppHandle, event: tauri::menu::MenuEvent) {
 }
 
 /// 托盘图标事件：左键只做显示（单击/双击均可，幂等无害，照顾双击习惯）；
-/// 右键/中键一律忽略，等平台弹菜单（Linux `AppIndicator` 下左键仍可能弹菜单，以菜单为准）
+/// 右键/中键一律忽略，等平台弹菜单（Linux 启用 ksni 后左键以 `Click` 上报，右键仍弹菜单）
 /// 回调签名由 `TrayIconBuilder` 固定，`event` 按值传递无法避免
 #[allow(clippy::needless_pass_by_value)]
 #[cfg(not(any(target_os = "android", target_os = "ios")))]

@@ -214,8 +214,8 @@
   <ScrollArea class="min-h-0 flex-1">
     <div class="flex flex-col gap-1 pr-1">
       {#each lexiconState.value.groups as group, groupIndex (group.id)}
-        {@const selected = group.id === selectedId}
-        {@const count = entriesOfGroup(lexiconState.value.entries, group.id).length}
+        {const selected = $derived(group.id === selectedId)}
+        {const count = $derived(entriesOfGroup(lexiconState.value.entries, group.id).length)}
         <div class="rounded-lg px-1 py-1">
           <div class="flex items-center gap-1">
             {#if adjusting}

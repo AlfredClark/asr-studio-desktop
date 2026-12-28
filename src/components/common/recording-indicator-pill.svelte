@@ -104,10 +104,7 @@
   /** 行波相位（弧度）：由动画循环按时间推进 */
   let wavePhase = $state(0);
 
-  /**
-   * 按菱形包络 × 音量 × 行波计算每根柱的高度与不透明度； 高度取整到逻辑像素，避免透明 Wayland
-   * 表面局部重绘时小数高度残留在亚像素边缘形成亮点
-   */
+  /** 按菱形包络 × 音量 × 行波计算每根柱的高度与不透明度； 高度取整到逻辑像素，避免透明 Wayland 表面局部重绘时小数高度残留在亚像素边缘形成亮点 */
   const waveBars = $derived(
     FLOW_BARS.map((index) => {
       const wave = 0.5 + 0.5 * Math.sin(wavePhase - index * FLOW_PHASE_STEP);
@@ -168,7 +165,7 @@
     </span>
     <span class="flex h-[22px] w-[67px] shrink-0 items-center gap-[5px]" aria-hidden="true">
       {#each FLOW_BARS as index (index)}
-        {@const bar = waveBars[index]}
+        {const bar = $derived(waveBars[index])}
         <span
           data-wave-bar={index}
           class="w-[3px] shrink-0 rounded-full bg-hud-signal"
