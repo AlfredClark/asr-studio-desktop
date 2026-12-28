@@ -15,3 +15,11 @@ pub fn indicator_overlay_ready() -> CommandResult<()> {
     indicator::mark_overlay_ready();
     Ok(())
 }
+
+/// 指令回放成功后显示短暂提醒（仅快捷指令触发路径调用；不改变指令回放结果）
+#[tauri::command]
+#[allow(clippy::needless_pass_by_value)]
+pub fn notify_directive_executed(name: String) -> CommandResult<()> {
+    indicator::show_directive_notice(&name);
+    Ok(())
+}

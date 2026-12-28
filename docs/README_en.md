@@ -41,12 +41,12 @@ Directive list on the left (e.g. "delete paragraph" enabled); trigger text, trig
 - **Fully offline recognition**: sherpa-onnx based; recording, model loading, and decoding never leave the machine.
 - **Recording & transcription**: input device selection, start/stop recording, audio file transcription, cancellation and timeout settlement.
 - **Model management**: on-demand download / cancel / verify / delete, custom model directory, on-disk usage stats.
-- **Lexicon**: group and entry management, batch enable / copy / move / delete, group import/export, pinyin suggestions, quick-add from selected text; successful quick collection can show a collection notice in the floating overlay (toggleable in overlay settings).
+- **Lexicon**: group and entry management, batch enable / copy / move / delete, group import/export, pinyin suggestions, quick-add from selected text.
 - **Directives**: replay a key sequence (press/release balance-checked) when trigger text matches; 104-key recording keyboard (hold-to-record / tap-to-toggle), stepped editor, drag-to-reorder and effect preview; keys unsupported on the current platform cannot be recorded and are rejected before replay.
 - **Result output**: IME injection / clipboard / simulated-paste channels switched by config with automatic fallback; a focus pre-check writes straight to the clipboard when no editable focus exists.
   - Note: the IME injection channel is only verified on real Windows machines.
   - Note: on Windows, a service hotkey using only Alt+[letter] may fail to output via IME injection due to a Windows limitation; prefer Ctrl / Shift combinations or switch output channels.
-- **Global shortcuts**: voice, quick-lexicon, and directive channels, reconciled against the running service state.
+- **Global shortcuts**: voice, quick-lexicon, and directive channels, reconciled against the running service state; successful quick collection and directive execution can show floating reminders (independently toggleable in overlay settings with a shared notice duration).
 - **Desktop integration**: system tray, frameless custom title bar, autostart, window-state restore, single-instance focus + deep links (`asr-studio://`).
 - **Auto updates**: wired to the GitHub Releases `latest.json`, with check, download-and-install, and restart.
 - **Bilingual UI & appearance**: `en` / `zh-CN`; light/dark mode, color themes, adjustable font family / weight / size.

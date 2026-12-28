@@ -4,6 +4,7 @@
   import CheckIcon from "@lucide/svelte/icons/check";
   import type {
     IndicatorAccent,
+    IndicatorNotice,
     IndicatorRecognitionKind,
     IndicatorShape,
   } from "#libs/commands/types";
@@ -47,7 +48,7 @@
     theme = "dark",
     border = true,
     recognizingKind = "text",
-    notice = "",
+    notice = null,
   }: {
     /** 展示活动态：录音、识别或短暂通知 */
     activity: "recording" | "recognizing" | "notice";
@@ -69,8 +70,8 @@
     border?: boolean;
     /** 识别场景：文本识别或指令匹配，决定识别态文案 */
     recognizingKind?: IndicatorRecognitionKind;
-    /** 通知态文案内容（如快捷收录的实际新增词条） */
-    notice?: string;
+    /** 通知态载荷（收录结果或指令执行结果） */
+    notice?: IndicatorNotice | null;
   } = $props();
 
   /** 夹紧并过滤异常电平值，保证波形高度稳定渲染 */
@@ -104,6 +105,14 @@
       ? m.indicator_recognizing_directive()
       : m.indicator_recognizing_text(),
   );
+
+  /** 通知态文案：按通知类型区分收录结果与指令执行结果 */
+  const noticeLabel = $derived.by(() => {
+    if (!notice) return "";
+    return notice.kind === "directive"
+      ? m.indicator_directive_executed({ text: notice.text })
+      : m.indicator_quick_lexicon_added({ text: notice.text });
+  });
 
   /** 行波相位（弧度）：由动画循环按时间推进 */
   let wavePhase = $state(0);
@@ -186,7 +195,7 @@
       <CheckIcon class="size-3" strokeWidth={3} />
     </span>
     <span class="min-w-0 flex-1 truncate text-[13px] leading-none font-medium">
-      {m.indicator_quick_lexicon_added({ text: notice })}
+      {noticeLabel}
     </span>
   {:else}
     <span

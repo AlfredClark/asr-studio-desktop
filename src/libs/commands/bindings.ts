@@ -157,6 +157,8 @@ export const commands = {
 	indicatorSnapshot: (options?: InvokeOptions) => typedError<IndicatorSnapshot_Serialize, CommandError>(__TAURI_INVOKE("indicator_snapshot", undefined, options)),
 	/** 悬浮页挂载并完成首次渲染后调用，worker 据此放行首次显示 */
 	indicatorOverlayReady: (options?: InvokeOptions) => typedError<null, CommandError>(__TAURI_INVOKE("indicator_overlay_ready", undefined, options)),
+	/** 指令回放成功后显示短暂提醒（仅快捷指令触发路径调用；不改变指令回放结果） */
+	notifyDirectiveExecuted: (name: string, options?: InvokeOptions) => typedError<null, CommandError>(__TAURI_INVOKE("notify_directive_executed", { name }, options)),
 };
 
 /** Built-in Tauri events */
@@ -303,6 +305,8 @@ export type ConfigPatch_Deserialize = {
 	show_quick_lexicon_notice?: boolean | null,
 	/**  快捷词库收录提醒时长（毫秒，写入时夹紧并对齐 0.5 秒步长） */
 	quick_lexicon_notice_duration_ms?: number | null,
+	/**  指令执行提醒开关 */
+	show_directive_notice?: boolean | null,
 	/**  快捷键语音识别结果的输出方式 */
 	shortcut_output?: ShortcutOutput | null,
 	/**  粘贴后是否恢复原剪贴板 */
@@ -383,6 +387,8 @@ export type ConfigPatch_Serialize = {
 	show_quick_lexicon_notice: boolean | null,
 	/**  快捷词库收录提醒时长（毫秒，写入时夹紧并对齐 0.5 秒步长） */
 	quick_lexicon_notice_duration_ms: number | null,
+	/**  指令执行提醒开关 */
+	show_directive_notice: boolean | null,
 	/**  快捷键语音识别结果的输出方式 */
 	shortcut_output: ShortcutOutput | null,
 	/**  粘贴后是否恢复原剪贴板 */
@@ -478,6 +484,8 @@ export type Config_Deserialize = {
 	show_quick_lexicon_notice?: boolean,
 	/**  快捷词库收录提醒时长（毫秒，1–3 秒、步长 0.5 秒）：缺失或类型不符回落默认 2000 */
 	quick_lexicon_notice_duration_ms?: number,
+	/**  指令执行提醒开关：缺失或类型不符时回落默认值（`true`） */
+	show_directive_notice?: boolean,
 	/**  快捷键语音识别结果的输出方式：缺失或无法识别时回落写入剪贴板 */
 	shortcut_output?: ShortcutOutput,
 	/**  粘贴后是否恢复原剪贴板：缺失或类型不符时回落 `false`（保持覆盖），仅 `paste` 模式生效 */
@@ -576,6 +584,8 @@ export type Config_Serialize = {
 	show_quick_lexicon_notice: boolean,
 	/**  快捷词库收录提醒时长（毫秒，1–3 秒、步长 0.5 秒）：缺失或类型不符回落默认 2000 */
 	quick_lexicon_notice_duration_ms: number,
+	/**  指令执行提醒开关：缺失或类型不符时回落默认值（`true`） */
+	show_directive_notice: boolean,
 	/**  快捷键语音识别结果的输出方式：缺失或无法识别时回落写入剪贴板 */
 	shortcut_output: ShortcutOutput,
 	/**  粘贴后是否恢复原剪贴板：缺失或类型不符时回落 `false`（保持覆盖），仅 `paste` 模式生效 */
@@ -713,6 +723,21 @@ export type IndicatorActivity =
 /**  短暂通知（如快捷收录结果） */
 "notice";
 
+/**  结构化通知载荷：后端只提供类型与业务文本，具体文案由前端 i18n 组装 */
+export type IndicatorNotice = {
+	/**  通知类型 */
+	kind: IndicatorNoticeKind,
+	/**  业务文本（实际新增词条或指令名） */
+	text: string,
+};
+
+/**  短暂通知类型：决定前端文案（收录结果 / 指令执行结果） */
+export type IndicatorNoticeKind = 
+/**  快捷收录结果 */
+"quick_lexicon" | 
+/**  指令执行结果 */
+"directive";
+
 /**  悬浮指示位置：落盘值为 `snake_case`，未知值回落下方（默认） */
 export type IndicatorPosition = 
 /**  屏幕工作区上方 */
@@ -761,8 +786,8 @@ export type IndicatorSnapshot_Deserialize = {
 	border: boolean,
 	/**  当前识别态对应场景（文本 / 指令），仅识别态生效 */
 	recognizing_kind: IndicatorRecognitionKind,
-	/**  当前通知文案（仅通知态有值） */
-	notice?: string | null,
+	/**  当前通知（仅通知态有值） */
+	notice?: IndicatorNotice | null,
 	/**  录制指示配置开关是否开启 */
 	enabled: boolean,
 };
@@ -789,8 +814,8 @@ export type IndicatorSnapshot_Serialize = {
 	border: boolean,
 	/**  当前识别态对应场景（文本 / 指令），仅识别态生效 */
 	recognizing_kind: IndicatorRecognitionKind,
-	/**  当前通知文案（仅通知态有值） */
-	notice: string | null,
+	/**  当前通知（仅通知态有值） */
+	notice: IndicatorNotice | null,
 	/**  录制指示配置开关是否开启 */
 	enabled: boolean,
 };

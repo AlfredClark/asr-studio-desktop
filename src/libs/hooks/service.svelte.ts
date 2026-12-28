@@ -652,6 +652,10 @@ export async function handleDirectiveTrigger(): Promise<void> {
       if (replayed.status === "error") {
         toast.error(m.directives_replay_failed());
         reportCommandFailure("[service] directive replay failed", replayed.error);
+      } else {
+        await commands.notifyDirectiveExecuted(matched.name).failed((failure) => {
+          reportCommandFailure("[service] directive notice failed", failure);
+        });
       }
       return;
     }

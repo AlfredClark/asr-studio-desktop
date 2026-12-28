@@ -73,6 +73,8 @@
   const showRecordingIndicator = $derived(configValue("show_recording_indicator", true));
   /** 快捷收录提醒开关以后端配置为真值；水合前按默认开启渲染 */
   const showQuickLexiconNotice = $derived(configValue("show_quick_lexicon_notice", true));
+  /** 指令执行提醒开关以后端配置为真值；水合前按默认开启渲染 */
+  const showDirectiveNotice = $derived(configValue("show_directive_notice", true));
   /** 快捷收录提醒时长（毫秒）以后端配置为真值；水合前按默认 2 秒渲染 */
   const quickLexiconNoticeDurationMs = $derived(
     configValue("quick_lexicon_notice_duration_ms", NOTICE_DURATION_DEFAULT_MS),
@@ -98,6 +100,7 @@
   /** 各控件落盘进行中时禁用对应控件，避免重复提交 */
   let switchingIndicator = $state(false);
   let switchingQuickLexiconNotice = $state(false);
+  let switchingDirectiveNotice = $state(false);
   let savingNoticeDuration = $state(false);
   /** 提醒时长滑块拖动中的本地预览值；`null` 表示跟随后端值 */
   let noticeDurationPreview = $state<number | null>(null);
@@ -143,6 +146,21 @@
       }
     } finally {
       switchingQuickLexiconNotice = false;
+    }
+  }
+
+  /** 指令提醒开关经命令落盘后端；失败不乐观更新，开关自动回滚 */
+  async function handleDirectiveNoticeChange(checked: boolean): Promise<void> {
+    if (checked === showDirectiveNotice || switchingDirectiveNotice) return;
+    switchingDirectiveNotice = true;
+    try {
+      if (await updateConfig({ show_directive_notice: checked })) {
+        toast.success(m.settings_directive_notice_updated());
+      } else {
+        toast.error(m.settings_directive_notice_update_failed());
+      }
+    } finally {
+      switchingDirectiveNotice = false;
     }
   }
 
@@ -334,7 +352,20 @@
       />
     {/snippet}
   </CardRow>
-  {#if showQuickLexiconNotice}
+  <CardRow
+    label={m.settings_directive_notice_label()}
+    description={m.settings_directive_notice_description()}
+  >
+    {#snippet control()}
+      <Switch
+        checked={showDirectiveNotice}
+        onCheckedChange={handleDirectiveNoticeChange}
+        disabled={switchingDirectiveNotice}
+        aria-label={m.settings_directive_notice_label()}
+      />
+    {/snippet}
+  </CardRow>
+  {#if showQuickLexiconNotice || showDirectiveNotice}
     <CardRow
       label={m.settings_quick_lexicon_notice_duration_label()}
       description={m.settings_quick_lexicon_notice_duration_description()}
@@ -363,7 +394,7 @@
       {/snippet}
     </CardRow>
   {/if}
-  {#if showRecordingIndicator || showQuickLexiconNotice}
+  {#if showRecordingIndicator || showQuickLexiconNotice || showDirectiveNotice}
     <CardRow
       label={m.settings_indicator_position_label()}
       description={m.settings_indicator_position_description()}

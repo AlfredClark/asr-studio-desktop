@@ -37,6 +37,7 @@ const configStateMock = vi.hoisted(() => ({
   value: {
     show_recording_indicator: true,
     show_quick_lexicon_notice: true,
+    show_directive_notice: true,
     quick_lexicon_notice_duration_ms: 2000,
     indicator_position: "bottom",
     indicator_margin: 64,
@@ -72,6 +73,7 @@ beforeEach(() => {
   configStateMock.value = {
     show_recording_indicator: true,
     show_quick_lexicon_notice: true,
+    show_directive_notice: true,
     quick_lexicon_notice_duration_ms: 2000,
     indicator_position: "bottom",
     indicator_margin: 64,
@@ -86,6 +88,7 @@ beforeEach(() => {
     async (patch: {
       show_recording_indicator?: boolean;
       show_quick_lexicon_notice?: boolean;
+      show_directive_notice?: boolean;
       quick_lexicon_notice_duration_ms?: number;
       indicator_position?: IndicatorPosition;
       indicator_margin?: number;
@@ -115,18 +118,13 @@ describe("浮窗设置分组", () => {
     await user.click(document.querySelector(`[data-value="${value}"]`) as HTMLElement);
   }
 
-  it("两个开关相互独立，任一开启时显示样式项，均关闭时只显示开关", () => {
+  it("三个开关相互独立，提醒时长与样式项按规则显示", () => {
     render(Component);
 
     expect(screen.getByText("Indicator settings")).not.toBeNull();
-    const recordingSwitch = screen.getByRole("switch", {
-      name: "Recording overlay",
-    }) as HTMLButtonElement;
-    const noticeSwitch = screen.getByRole("switch", {
-      name: "Collection notice",
-    }) as HTMLButtonElement;
-    expect(recordingSwitch.disabled).toBe(false);
-    expect(noticeSwitch.disabled).toBe(false);
+    for (const name of ["Recording overlay", "Collection notice", "Directive notice"]) {
+      expect((screen.getByRole("switch", { name }) as HTMLButtonElement).disabled).toBe(false);
+    }
     expect(screen.getByRole("slider", { name: "Notice duration" })).not.toBeNull();
     expect(screen.getByText("2 s")).not.toBeNull();
     expect(screen.getByRole("combobox", { name: "Indicator position" })).not.toBeNull();
@@ -142,33 +140,35 @@ describe("浮窗设置分组", () => {
     cleanup();
     configStateMock.value.show_recording_indicator = false;
     configStateMock.value.show_quick_lexicon_notice = true;
+    configStateMock.value.show_directive_notice = false;
     render(Component);
-    expect(
-      (screen.getByRole("switch", { name: "Collection notice" }) as HTMLButtonElement).disabled,
-    ).toBe(false);
+    expect(screen.getByRole("slider", { name: "Notice duration" })).not.toBeNull();
+    expect(screen.getByRole("combobox", { name: "Indicator position" })).not.toBeNull();
+
+    cleanup();
+    configStateMock.value.show_recording_indicator = false;
+    configStateMock.value.show_quick_lexicon_notice = false;
+    configStateMock.value.show_directive_notice = true;
+    render(Component);
     expect(screen.getByRole("slider", { name: "Notice duration" })).not.toBeNull();
     expect(screen.getByRole("combobox", { name: "Indicator position" })).not.toBeNull();
 
     cleanup();
     configStateMock.value.show_recording_indicator = true;
     configStateMock.value.show_quick_lexicon_notice = false;
+    configStateMock.value.show_directive_notice = false;
     render(Component);
-    expect(
-      (screen.getByRole("switch", { name: "Recording overlay" }) as HTMLButtonElement).disabled,
-    ).toBe(false);
     expect(screen.queryByRole("slider", { name: "Notice duration" })).toBeNull();
     expect(screen.getByRole("combobox", { name: "Indicator position" })).not.toBeNull();
 
     cleanup();
     configStateMock.value.show_recording_indicator = false;
     configStateMock.value.show_quick_lexicon_notice = false;
+    configStateMock.value.show_directive_notice = false;
     render(Component);
-    expect(
-      (screen.getByRole("switch", { name: "Recording overlay" }) as HTMLButtonElement).disabled,
-    ).toBe(false);
-    expect(
-      (screen.getByRole("switch", { name: "Collection notice" }) as HTMLButtonElement).disabled,
-    ).toBe(false);
+    for (const name of ["Recording overlay", "Collection notice", "Directive notice"]) {
+      expect((screen.getByRole("switch", { name }) as HTMLButtonElement).disabled).toBe(false);
+    }
     expect(screen.queryByRole("slider", { name: "Notice duration" })).toBeNull();
     expect(screen.queryByRole("combobox", { name: "Indicator position" })).toBeNull();
     expect(screen.queryByRole("slider", { name: "Indicator spacing" })).toBeNull();
@@ -221,6 +221,19 @@ describe("浮窗设置分组", () => {
     expect(updateConfigMock).toHaveBeenCalledWith({ show_quick_lexicon_notice: false });
     await vi.waitFor(() => {
       expect(toastMocks.success).toHaveBeenCalledWith("Collection notice updated");
+    });
+    expect(toastMocks.error).not.toHaveBeenCalled();
+  });
+
+  it("关闭指令提醒开关经命令落盘并提示成功", async () => {
+    const user = userEvent.setup();
+    render(Component);
+
+    await user.click(screen.getByRole("switch", { name: "Directive notice" }));
+
+    expect(updateConfigMock).toHaveBeenCalledWith({ show_directive_notice: false });
+    await vi.waitFor(() => {
+      expect(toastMocks.success).toHaveBeenCalledWith("Directive notice updated");
     });
     expect(toastMocks.error).not.toHaveBeenCalled();
   });

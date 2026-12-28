@@ -71,6 +71,8 @@ const KEY_QUICK_LEXICON_GROUP: &str = "quick_lexicon_group";
 const KEY_SHOW_QUICK_LEXICON_NOTICE: &str = "show_quick_lexicon_notice";
 /// 快捷词库收录提醒时长（毫秒）在配置文件中的键名
 const KEY_QUICK_LEXICON_NOTICE_DURATION_MS: &str = "quick_lexicon_notice_duration_ms";
+/// 指令执行提醒开关在配置文件中的键名；控制指令回放成功后是否通过浮窗显示提醒
+const KEY_SHOW_DIRECTIVE_NOTICE: &str = "show_directive_notice";
 /// 快捷键语音识别结果的输出方式在配置文件中的键名
 const KEY_SHORTCUT_OUTPUT: &str = "shortcut_output";
 /// 粘贴后是否恢复原剪贴板在配置文件中的键名；仅 `paste` 模式生效
@@ -126,6 +128,7 @@ const CONFIG_KEY_ORDER: &[&str] = &[
     KEY_QUICK_LEXICON_GROUP,
     KEY_SHOW_QUICK_LEXICON_NOTICE,
     KEY_QUICK_LEXICON_NOTICE_DURATION_MS,
+    KEY_SHOW_DIRECTIVE_NOTICE,
     KEY_ACTIVE_LEXICON_GROUPS,
     KEY_CUSTOM_MODEL_DIRS,
     // 识别与文本处理
@@ -172,7 +175,9 @@ pub const QUICK_LEXICON_NOTICE_MS_DEFAULT: u16 = 2000;
 static SHOW_RECORDING_INDICATOR_CACHE: AtomicBool = AtomicBool::new(true);
 /// 快捷词库收录提醒开关的运行时缓存：浮窗 worker 与收录路径高频读取不查 store
 static SHOW_QUICK_LEXICON_NOTICE_CACHE: AtomicBool = AtomicBool::new(true);
-/// 快捷词库收录提醒时长运行时缓存（毫秒，已对齐合法范围与步长）
+/// 指令执行提醒开关的运行时缓存
+static SHOW_DIRECTIVE_NOTICE_CACHE: AtomicBool = AtomicBool::new(true);
+/// 提醒时长运行时缓存（毫秒，已对齐合法范围与步长；收录提醒与指令提醒共用）
 static QUICK_LEXICON_NOTICE_MS_CACHE: AtomicU16 = AtomicU16::new(QUICK_LEXICON_NOTICE_MS_DEFAULT);
 /// 悬浮指示位置运行时缓存：0 上方 / 1 下方
 static INDICATOR_POSITION_CACHE: AtomicU8 = AtomicU8::new(IndicatorPosition::Bottom.as_u8());
@@ -209,7 +214,17 @@ pub fn set_show_quick_lexicon_notice_cached(enabled: bool) {
     SHOW_QUICK_LEXICON_NOTICE_CACHE.store(enabled, Ordering::Relaxed);
 }
 
-/// 读取快捷词库收录提醒时长的运行时缓存（毫秒）
+/// 读取指令执行提醒开关的运行时缓存（无 store 访问）
+pub fn show_directive_notice_cached() -> bool {
+    SHOW_DIRECTIVE_NOTICE_CACHE.load(Ordering::Relaxed)
+}
+
+/// 同步指令执行提醒开关的运行时缓存
+pub fn set_show_directive_notice_cached(enabled: bool) {
+    SHOW_DIRECTIVE_NOTICE_CACHE.store(enabled, Ordering::Relaxed);
+}
+
+/// 读取提醒时长的运行时缓存（毫秒，收录提醒与指令提醒共用）
 pub fn quick_lexicon_notice_duration_ms_cached() -> u16 {
     QUICK_LEXICON_NOTICE_MS_CACHE.load(Ordering::Relaxed)
 }
@@ -513,6 +528,7 @@ impl IndicatorTheme {
 pub fn seed_indicator_cache(app: &tauri::AppHandle) {
     set_show_recording_indicator_cached(load_show_recording_indicator(app));
     set_show_quick_lexicon_notice_cached(load_show_quick_lexicon_notice(app));
+    set_show_directive_notice_cached(load_show_directive_notice(app));
     set_quick_lexicon_notice_duration_ms_cached(load_quick_lexicon_notice_duration_ms(app));
     set_indicator_position_cached(load_indicator_position(app));
     set_indicator_margin_cached(load_indicator_margin(app));
@@ -886,6 +902,13 @@ pub struct Config {
     )]
     #[specta(type = u16)]
     pub quick_lexicon_notice_duration_ms: u16,
+    /// 指令执行提醒开关：缺失或类型不符时回落默认值（`true`）
+    #[serde(
+        default = "default_show_directive_notice",
+        deserialize_with = "de_show_directive_notice"
+    )]
+    #[specta(type = bool)]
+    pub show_directive_notice: bool,
     /// 快捷键语音识别结果的输出方式：缺失或无法识别时回落写入剪贴板
     #[serde(deserialize_with = "de_shortcut_output")]
     #[specta(type = ShortcutOutput)]
@@ -988,6 +1011,7 @@ impl Default for Config {
             quick_lexicon_group: default_quick_lexicon_group(),
             show_quick_lexicon_notice: default_show_quick_lexicon_notice(),
             quick_lexicon_notice_duration_ms: default_quick_lexicon_notice_duration_ms(),
+            show_directive_notice: default_show_directive_notice(),
             shortcut_output: ShortcutOutput::default(),
             shortcut_paste_restore: false,
             shortcut_paste_shortcut: PasteShortcut::default(),
@@ -1079,6 +1103,11 @@ const fn default_quick_lexicon_notice_duration_ms() -> u16 {
     QUICK_LEXICON_NOTICE_MS_DEFAULT
 }
 
+/// 指令执行提醒的默认值：开启
+const fn default_show_directive_notice() -> bool {
+    true
+}
+
 /// 把收录提醒时长归一到合法范围并对齐到最近步长档位
 fn normalize_quick_lexicon_notice_ms(raw: u16) -> u16 {
     let clamped = raw.clamp(QUICK_LEXICON_NOTICE_MS_MIN, QUICK_LEXICON_NOTICE_MS_MAX);
@@ -1087,6 +1116,15 @@ fn normalize_quick_lexicon_notice_ms(raw: u16) -> u16 {
         * u32::from(QUICK_LEXICON_NOTICE_MS_STEP);
     let normalized = u16::try_from(aligned).unwrap_or(QUICK_LEXICON_NOTICE_MS_DEFAULT);
     normalized.clamp(QUICK_LEXICON_NOTICE_MS_MIN, QUICK_LEXICON_NOTICE_MS_MAX)
+}
+
+/// 容错解析指令执行提醒开关：经 `serde_json::Value` 中转，非布尔值一律回落默认值（`true`）
+fn de_show_directive_notice<'de, D>(deserializer: D) -> Result<bool, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let value = Value::deserialize(deserializer)?;
+    Ok(value.as_bool().unwrap_or(default_show_directive_notice()))
 }
 
 /// 容错解析快捷词库收录提醒时长：经 `serde_json::Value` 中转，非数字或越界数据归一化到合法档位
@@ -1155,6 +1193,8 @@ pub struct ConfigPatch {
     pub show_quick_lexicon_notice: Option<bool>,
     /// 快捷词库收录提醒时长（毫秒，写入时夹紧并对齐 0.5 秒步长）
     pub quick_lexicon_notice_duration_ms: Option<u16>,
+    /// 指令执行提醒开关
+    pub show_directive_notice: Option<bool>,
     /// 快捷键语音识别结果的输出方式
     pub shortcut_output: Option<ShortcutOutput>,
     /// 粘贴后是否恢复原剪贴板
@@ -1807,6 +1847,7 @@ pub fn load_config(app: &tauri::AppHandle) -> Config {
         quick_lexicon_group: load_quick_lexicon_group(app),
         show_quick_lexicon_notice: load_show_quick_lexicon_notice(app),
         quick_lexicon_notice_duration_ms: load_quick_lexicon_notice_duration_ms(app),
+        show_directive_notice: load_show_directive_notice(app),
         shortcut_output: load_shortcut_output(app),
         shortcut_paste_restore: load_shortcut_paste_restore(app),
         shortcut_paste_shortcut: load_shortcut_paste_shortcut(app),
@@ -1972,6 +2013,13 @@ pub fn load_quick_lexicon_notice_duration_ms(app: &tauri::AppHandle) -> u16 {
     parse_quick_lexicon_notice_duration_ms(
         read_key(app, KEY_QUICK_LEXICON_NOTICE_DURATION_MS).as_ref(),
     )
+}
+
+/// 读取持久化的指令执行提醒开关；未设置或类型不符时回落默认值（`true`）
+pub fn load_show_directive_notice(app: &tauri::AppHandle) -> bool {
+    read_key(app, KEY_SHOW_DIRECTIVE_NOTICE)
+        .and_then(|value| value.as_bool())
+        .unwrap_or(default_show_directive_notice())
 }
 
 /// 读取持久化的输出方式；未设置回落默认（粘贴），类型不符或无法识别回落剪贴板
@@ -2265,6 +2313,7 @@ fn reset_patch() -> ConfigPatch {
         quick_lexicon_group: Some(default_quick_lexicon_group()),
         show_quick_lexicon_notice: Some(default_show_quick_lexicon_notice()),
         quick_lexicon_notice_duration_ms: Some(default_quick_lexicon_notice_duration_ms()),
+        show_directive_notice: Some(default_show_directive_notice()),
         shortcut_output: Some(ShortcutOutput::default()),
         shortcut_paste_restore: Some(false),
         shortcut_paste_shortcut: Some(PasteShortcut::default()),
@@ -2301,6 +2350,7 @@ fn save_locale(app: &tauri::AppHandle, locale: Locale) -> anyhow::Result<()> {
 fn apply_runtime_effects(app: &tauri::AppHandle, before: &Config, after: &Config) {
     set_show_recording_indicator_cached(after.show_recording_indicator);
     set_show_quick_lexicon_notice_cached(after.show_quick_lexicon_notice);
+    set_show_directive_notice_cached(after.show_directive_notice);
     set_quick_lexicon_notice_duration_ms_cached(after.quick_lexicon_notice_duration_ms);
     set_indicator_position_cached(after.indicator_position);
     set_indicator_margin_cached(after.indicator_margin);
@@ -2462,6 +2512,12 @@ fn write_quick_lexicon_entries(patch: &ConfigPatch) -> Vec<(&'static str, Value)
         entries.push((
             KEY_QUICK_LEXICON_NOTICE_DURATION_MS,
             Value::from(normalize_quick_lexicon_notice_ms(duration_ms)),
+        ));
+    }
+    if let Some(show_directive_notice) = patch.show_directive_notice {
+        entries.push((
+            KEY_SHOW_DIRECTIVE_NOTICE,
+            Value::from(show_directive_notice),
         ));
     }
     entries
@@ -2825,6 +2881,7 @@ mod tests {
             quick_lexicon_group: String::from("g-work"),
             show_quick_lexicon_notice: true,
             quick_lexicon_notice_duration_ms: 2500,
+            show_directive_notice: false,
             shortcut_output: ShortcutOutput::Paste,
             shortcut_paste_restore: true,
             shortcut_paste_shortcut: PasteShortcut::CtrlShiftV,
@@ -2850,7 +2907,7 @@ mod tests {
         let raw = serde_json::to_value(&config).expect("config serializes");
         assert_eq!(
             raw,
-            json!({ "locale": "zh-CN", "auto_start": true, "remember_window": true, "auto_check_update": true, "tray_enabled": false, "show_recording_indicator": false, "indicator_position": "top", "indicator_margin": 120, "indicator_accent": "violet", "indicator_opacity": 82, "indicator_shape": "rounded", "indicator_theme": "system", "indicator_border": false, "close_behavior": "minimize_to_tray", "shortcut_quick_open": "Ctrl+Shift+O", "shortcut_voice": "Ctrl+Alt+V", "shortcut_quick_lexicon": "Ctrl+Alt+Q", "shortcut_directive": "Ctrl+Alt+D", "quick_lexicon_group": "g-work", "show_quick_lexicon_notice": true, "quick_lexicon_notice_duration_ms": 2500, "shortcut_output": "paste", "shortcut_paste_restore": true, "shortcut_paste_shortcut": "ctrl_shift_v", "custom_model_dirs": { "sense-voice-int8": "/models/custom" }, "active_lexicon_groups": ["work", "dialect"], "strip_trailing_punct": "，。！", "number_conversion": "chinese_upper", "pinyin_correction_enabled": true, "pinyin_correction_rules": ["z_zh", "n_l"], "pinyin_correction_apply_recognition": true, "pinyin_correction_apply_directive": false, "asr_language": "auto", "service_mode": "external", "service_server_path": "/opt/sherpa-onnx/bin/server", "service_port": 7006, "service_threads": 4, "service_provider": "cuda", "schema_version": 1 })
+            json!({ "locale": "zh-CN", "auto_start": true, "remember_window": true, "auto_check_update": true, "tray_enabled": false, "show_recording_indicator": false, "indicator_position": "top", "indicator_margin": 120, "indicator_accent": "violet", "indicator_opacity": 82, "indicator_shape": "rounded", "indicator_theme": "system", "indicator_border": false, "close_behavior": "minimize_to_tray", "shortcut_quick_open": "Ctrl+Shift+O", "shortcut_voice": "Ctrl+Alt+V", "shortcut_quick_lexicon": "Ctrl+Alt+Q", "shortcut_directive": "Ctrl+Alt+D", "quick_lexicon_group": "g-work", "show_quick_lexicon_notice": true, "quick_lexicon_notice_duration_ms": 2500, "show_directive_notice": false, "shortcut_output": "paste", "shortcut_paste_restore": true, "shortcut_paste_shortcut": "ctrl_shift_v", "custom_model_dirs": { "sense-voice-int8": "/models/custom" }, "active_lexicon_groups": ["work", "dialect"], "strip_trailing_punct": "，。！", "number_conversion": "chinese_upper", "pinyin_correction_enabled": true, "pinyin_correction_rules": ["z_zh", "n_l"], "pinyin_correction_apply_recognition": true, "pinyin_correction_apply_directive": false, "asr_language": "auto", "service_mode": "external", "service_server_path": "/opt/sherpa-onnx/bin/server", "service_port": 7006, "service_threads": 4, "service_provider": "cuda", "schema_version": 1 })
         );
         let back: Config = serde_json::from_value(raw).expect("config deserializes");
         assert_eq!(back, config);
@@ -3035,6 +3092,39 @@ mod tests {
             serde_json::from_value(json!({ "show_quick_lexicon_notice": false }))
                 .expect("flag parsed");
         assert_eq!(indicated.show_quick_lexicon_notice, Some(false));
+    }
+
+    #[test]
+    fn show_directive_notice_defaults_to_on_and_tolerates_dirt() {
+        for (raw, expected) in [
+            (json!({}), true),
+            (json!({ "show_directive_notice": true }), true),
+            (json!({ "show_directive_notice": false }), false),
+            (json!({ "show_directive_notice": "yes" }), true),
+            (json!({ "show_directive_notice": 1 }), true),
+            (json!({ "show_directive_notice": null }), true),
+        ] {
+            let config: Config = serde_json::from_value(raw).expect("never fails");
+            assert_eq!(config.show_directive_notice, expected);
+        }
+    }
+
+    #[test]
+    fn runtime_cache_roundtrips_show_directive_notice() {
+        set_show_directive_notice_cached(false);
+        assert!(!show_directive_notice_cached());
+        set_show_directive_notice_cached(true);
+        assert!(show_directive_notice_cached());
+    }
+
+    #[test]
+    fn patch_parses_show_directive_notice_flag() {
+        let absent: ConfigPatch = serde_json::from_value(json!({})).expect("empty tolerated");
+        assert_eq!(absent.show_directive_notice, None);
+
+        let indicated: ConfigPatch =
+            serde_json::from_value(json!({ "show_directive_notice": false })).expect("flag parsed");
+        assert_eq!(indicated.show_directive_notice, Some(false));
     }
 
     #[test]
@@ -3868,6 +3958,7 @@ mod tests {
             quick_lexicon_group: Some(String::from("g-work")),
             show_quick_lexicon_notice: Some(false),
             quick_lexicon_notice_duration_ms: Some(1500),
+            show_directive_notice: Some(false),
             shortcut_output: Some(ShortcutOutput::Ime),
             shortcut_paste_restore: Some(true),
             shortcut_paste_shortcut: Some(PasteShortcut::CtrlShiftV),
@@ -3914,6 +4005,7 @@ mod tests {
                 KEY_QUICK_LEXICON_GROUP,
                 KEY_SHOW_QUICK_LEXICON_NOTICE,
                 KEY_QUICK_LEXICON_NOTICE_DURATION_MS,
+                KEY_SHOW_DIRECTIVE_NOTICE,
                 KEY_SHORTCUT_PASTE_RESTORE,
                 KEY_SHORTCUT_PASTE_SHORTCUT,
                 KEY_CUSTOM_MODEL_DIRS,
@@ -3955,22 +4047,23 @@ mod tests {
         assert_eq!(patched[19].1, json!("g-work"));
         assert_eq!(patched[20].1, json!(false));
         assert_eq!(patched[21].1, json!(1500));
-        assert_eq!(patched[22].1, json!(true));
-        assert_eq!(patched[23].1, json!("ctrl_shift_v"));
-        assert_eq!(patched[24].1, json!({ "sense-voice-int8": "/models/a" }));
-        assert_eq!(patched[25].1, json!(["work"]));
-        assert_eq!(patched[26].1, json!("，。"));
-        assert_eq!(patched[27].1, json!(true));
-        assert_eq!(patched[28].1, json!(["z_zh"]));
-        assert_eq!(patched[29].1, json!(true));
-        assert_eq!(patched[30].1, json!(false));
-        assert_eq!(patched[31].1, json!("auto"));
-        assert_eq!(patched[32].1, json!("digits"));
-        assert_eq!(patched[33].1, json!("external"));
-        assert_eq!(patched[34].1, json!("/opt/sherpa-onnx/bin/server"));
-        assert_eq!(patched[35].1, json!(7006));
-        assert_eq!(patched[36].1, json!(4));
-        assert_eq!(patched[37].1, json!("cuda"));
+        assert_eq!(patched[22].1, json!(false));
+        assert_eq!(patched[23].1, json!(true));
+        assert_eq!(patched[24].1, json!("ctrl_shift_v"));
+        assert_eq!(patched[25].1, json!({ "sense-voice-int8": "/models/a" }));
+        assert_eq!(patched[26].1, json!(["work"]));
+        assert_eq!(patched[27].1, json!("，。"));
+        assert_eq!(patched[28].1, json!(true));
+        assert_eq!(patched[29].1, json!(["z_zh"]));
+        assert_eq!(patched[30].1, json!(true));
+        assert_eq!(patched[31].1, json!(false));
+        assert_eq!(patched[32].1, json!("auto"));
+        assert_eq!(patched[33].1, json!("digits"));
+        assert_eq!(patched[34].1, json!("external"));
+        assert_eq!(patched[35].1, json!("/opt/sherpa-onnx/bin/server"));
+        assert_eq!(patched[36].1, json!(7006));
+        assert_eq!(patched[37].1, json!(4));
+        assert_eq!(patched[38].1, json!("cuda"));
     }
 
     #[test]
@@ -4195,6 +4288,7 @@ mod tests {
             quick_lexicon_group: Some(String::from("g-work")),
             show_quick_lexicon_notice: Some(true),
             quick_lexicon_notice_duration_ms: Some(2500),
+            show_directive_notice: Some(true),
             shortcut_paste_restore: Some(true),
             shortcut_paste_shortcut: Some(PasteShortcut::CtrlShiftV),
             custom_model_dirs: Some(HashMap::new()),
@@ -4243,23 +4337,24 @@ mod tests {
             entries[21].1,
             json!(default_quick_lexicon_notice_duration_ms())
         );
-        assert_eq!(entries[22].1, json!(false));
-        assert_eq!(entries[23].1, json!(PasteShortcut::default().as_str()));
-        assert_eq!(entries[24].1, json!({}));
-        assert_eq!(entries[25].1, json!([]));
-        assert_eq!(entries[26].1, json!(""));
-        assert_eq!(entries[27].1, json!(false));
-        assert_eq!(entries[28].1, json!([]));
-        assert_eq!(entries[29].1, json!(true));
+        assert_eq!(entries[22].1, json!(default_show_directive_notice()));
+        assert_eq!(entries[23].1, json!(false));
+        assert_eq!(entries[24].1, json!(PasteShortcut::default().as_str()));
+        assert_eq!(entries[25].1, json!({}));
+        assert_eq!(entries[26].1, json!([]));
+        assert_eq!(entries[27].1, json!(""));
+        assert_eq!(entries[28].1, json!(false));
+        assert_eq!(entries[29].1, json!([]));
         assert_eq!(entries[30].1, json!(true));
-        assert_eq!(entries[31].1, json!(AsrLanguage::default().as_str()));
-        assert_eq!(entries[32].1, json!(NumberConversion::default().as_str()));
-        assert_eq!(entries[33].1, json!(ServiceMode::default().as_str()));
-        assert_eq!(entries[34].1, json!(""));
-        assert_eq!(entries[35].1, json!(default_service_port()));
-        assert_eq!(entries[36].1, json!(0));
-        assert_eq!(entries[37].1, json!(ServiceProvider::default().as_str()));
-        assert_eq!(entries[38].1, json!(CURRENT_SCHEMA_VERSION));
+        assert_eq!(entries[31].1, json!(true));
+        assert_eq!(entries[32].1, json!(AsrLanguage::default().as_str()));
+        assert_eq!(entries[33].1, json!(NumberConversion::default().as_str()));
+        assert_eq!(entries[34].1, json!(ServiceMode::default().as_str()));
+        assert_eq!(entries[35].1, json!(""));
+        assert_eq!(entries[36].1, json!(default_service_port()));
+        assert_eq!(entries[37].1, json!(0));
+        assert_eq!(entries[38].1, json!(ServiceProvider::default().as_str()));
+        assert_eq!(entries[39].1, json!(CURRENT_SCHEMA_VERSION));
     }
 
     #[test]
@@ -4286,6 +4381,7 @@ mod tests {
             quick_lexicon_group: default_quick_lexicon_group(),
             show_quick_lexicon_notice: default_show_quick_lexicon_notice(),
             quick_lexicon_notice_duration_ms: default_quick_lexicon_notice_duration_ms(),
+            show_directive_notice: default_show_directive_notice(),
             shortcut_output: ShortcutOutput::default(),
             shortcut_paste_restore: false,
             shortcut_paste_shortcut: PasteShortcut::default(),

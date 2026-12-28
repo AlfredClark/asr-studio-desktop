@@ -68,6 +68,7 @@ const defaults: Config_Serialize = {
   quick_lexicon_group: "global",
   show_quick_lexicon_notice: true,
   quick_lexicon_notice_duration_ms: 2000,
+  show_directive_notice: true,
   asr_language: "chinese",
   service_mode: "internal",
   service_server_path: "",

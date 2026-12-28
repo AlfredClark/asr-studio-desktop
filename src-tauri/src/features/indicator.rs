@@ -103,6 +103,25 @@ impl IndicatorRecognitionKind {
     }
 }
 
+/// 短暂通知类型：决定前端文案（收录结果 / 指令执行结果）
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum IndicatorNoticeKind {
+    /// 快捷收录结果
+    QuickLexicon,
+    /// 指令执行结果
+    Directive,
+}
+
+/// 结构化通知载荷：后端只提供类型与业务文本，具体文案由前端 i18n 组装
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct IndicatorNotice {
+    /// 通知类型
+    pub kind: IndicatorNoticeKind,
+    /// 业务文本（实际新增词条或指令名）
+    pub text: String,
+}
+
 /// 只读快照：供悬浮页与主窗口兜底轮询
 // 扁平只读 DTO：多个独立布尔字段直接对应前端样式/能力开关，拆枚举反而增加映射成本
 #[allow(clippy::struct_excessive_bools)]
@@ -128,8 +147,8 @@ pub struct IndicatorSnapshot {
     pub border: bool,
     /// 当前识别态对应场景（文本 / 指令），仅识别态生效
     pub recognizing_kind: IndicatorRecognitionKind,
-    /// 当前通知文案（仅通知态有值）
-    pub notice: Option<String>,
+    /// 当前通知（仅通知态有值）
+    pub notice: Option<IndicatorNotice>,
     /// 录制指示配置开关是否开启
     pub enabled: bool,
 }
@@ -143,8 +162,9 @@ static OVERLAY_AVAILABLE: AtomicBool = AtomicBool::new(false);
 static OVERLAY_READY: AtomicBool = AtomicBool::new(false);
 static WORKER_STARTED: OnceLock<()> = OnceLock::new();
 
-/// 短暂通知状态：文案与过期时间；过期后保留文案直到浮窗完成隐藏
+/// 短暂通知状态：类型、文本与过期时间；过期后保留文本直到浮窗完成隐藏
 struct NoticeState {
+    kind: IndicatorNoticeKind,
     text: String,
     expires_at: Instant,
 }
@@ -163,9 +183,27 @@ fn clear_notice() {
     *notice_state() = None;
 }
 
-/// 读取当前通知文案副本
-fn current_notice_text() -> Option<String> {
-    notice_state().as_ref().map(|notice| notice.text.clone())
+/// 当前通知副本
+fn current_notice() -> Option<IndicatorNotice> {
+    notice_state().as_ref().map(|notice| IndicatorNotice {
+        kind: notice.kind,
+        text: notice.text.clone(),
+    })
+}
+
+/// 某类通知对应的提醒开关是否开启
+fn notice_kind_enabled(kind: IndicatorNoticeKind) -> bool {
+    match kind {
+        IndicatorNoticeKind::QuickLexicon => config::show_quick_lexicon_notice_cached(),
+        IndicatorNoticeKind::Directive => config::show_directive_notice_cached(),
+    }
+}
+
+/// 当前生效通知是否仍被对应提醒开关允许
+fn active_notice_enabled() -> bool {
+    notice_state()
+        .as_ref()
+        .is_some_and(|notice| notice_kind_enabled(notice.kind))
 }
 
 /// 截断通知文本：去首尾空白，超长按字符边界截断并追加省略号
@@ -179,14 +217,11 @@ fn truncate_notice_text(text: &str) -> String {
     out
 }
 
-/// 快捷收录结果通知：仅在服务运行、提醒开关开启且当前空闲/通知态时生效；
+/// 通用短暂通知：仅在服务运行、对应提醒开关开启且当前空闲/通知态时生效；
 /// 录音或识别态不抢占、不排队，连续通知直接覆盖并重新计时。
-pub fn show_quick_lexicon_notice(text: &str) {
+fn show_notice(kind: IndicatorNoticeKind, text: &str) {
     let text = truncate_notice_text(text);
-    if text.is_empty()
-        || !SERVICE_ACTIVE.load(Ordering::Relaxed)
-        || !config::show_quick_lexicon_notice_cached()
-    {
+    if text.is_empty() || !SERVICE_ACTIVE.load(Ordering::Relaxed) || !notice_kind_enabled(kind) {
         return;
     }
     let mut notice = notice_state();
@@ -197,6 +232,7 @@ pub fn show_quick_lexicon_notice(text: &str) {
     let duration =
         Duration::from_millis(u64::from(config::quick_lexicon_notice_duration_ms_cached()));
     *notice = Some(NoticeState {
+        kind,
         text,
         expires_at: Instant::now() + duration,
     });
@@ -204,13 +240,24 @@ pub fn show_quick_lexicon_notice(text: &str) {
     drop(notice);
 }
 
-/// 到期或提醒开关关闭时结束后台通知态；文案保留到 worker 隐藏会话时再清理
+/// 快捷收录结果通知
+pub fn show_quick_lexicon_notice(text: &str) {
+    show_notice(IndicatorNoticeKind::QuickLexicon, text);
+}
+
+/// 指令执行结果通知
+pub fn show_directive_notice(text: &str) {
+    show_notice(IndicatorNoticeKind::Directive, text);
+}
+
+/// 到期或对应提醒开关关闭时结束后台通知态；文本保留到 worker 隐藏会话时再清理
 fn expire_notice_if_due(now: Instant) {
     let notice = notice_state();
     let raw = IndicatorActivity::from_u8(RAW_ACTIVITY.load(Ordering::Relaxed));
     let should_expire = raw == IndicatorActivity::Notice
-        && (notice.as_ref().is_none_or(|state| now >= state.expires_at)
-            || !config::show_quick_lexicon_notice_cached());
+        && (notice
+            .as_ref()
+            .is_none_or(|state| now >= state.expires_at || !notice_kind_enabled(state.kind)));
     if should_expire {
         set_raw_activity(IndicatorActivity::Idle);
     }
@@ -344,7 +391,7 @@ pub fn snapshot() -> IndicatorSnapshot {
             RECOGNIZING_KIND.load(Ordering::Relaxed),
         ),
         notice: if activity == IndicatorActivity::Notice {
-            current_notice_text()
+            current_notice()
         } else {
             None
         },
@@ -508,8 +555,10 @@ fn worker_loop(app: &tauri::AppHandle) {
         expire_notice_if_due(now);
         let service_active = SERVICE_ACTIVE.load(Ordering::Relaxed);
         let recording_enabled = config::show_recording_indicator_cached();
-        let notice_enabled = config::show_quick_lexicon_notice_cached();
-        let overlay_enabled = recording_enabled || notice_enabled;
+        let overlay_enabled = recording_enabled
+            || config::show_quick_lexicon_notice_cached()
+            || config::show_directive_notice_cached();
+        let notice_enabled = active_notice_enabled();
         let raw = IndicatorActivity::from_u8(RAW_ACTIVITY.load(Ordering::Relaxed));
         let effective_raw = effective_activity(raw, recording_enabled, notice_enabled);
 
@@ -940,6 +989,20 @@ mod tests {
         let clamped = truncate_notice_text(&long);
         assert_eq!(clamped.chars().count(), NOTICE_TEXT_MAX_CHARS);
         assert!(clamped.ends_with('…'));
+    }
+
+    #[test]
+    fn notice_kind_roundtrips_through_snake_case() {
+        for (kind, expected) in [
+            (IndicatorNoticeKind::QuickLexicon, "quick_lexicon"),
+            (IndicatorNoticeKind::Directive, "directive"),
+        ] {
+            let raw = serde_json::to_value(kind).expect("notice kind serializes");
+            assert_eq!(raw, serde_json::json!(expected));
+            let back: IndicatorNoticeKind =
+                serde_json::from_value(raw).expect("notice kind deserializes");
+            assert_eq!(back, kind);
+        }
     }
 
     #[test]

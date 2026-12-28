@@ -81,6 +81,7 @@ macro_rules! collect_commands {
             $crate::commands::updater::restart_app,
             $crate::commands::indicator::indicator_snapshot,
             $crate::commands::indicator::indicator_overlay_ready,
+            $crate::commands::indicator::notify_directive_executed,
         ]
     };
 }

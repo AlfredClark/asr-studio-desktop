@@ -50,6 +50,7 @@ vi.mock("#libs/commands", () => ({
     isShortcutRegistered: vi.fn(),
     quickAddSelectionToLexicon: vi.fn(),
     replayDirective: vi.fn(),
+    notifyDirectiveExecuted: vi.fn(),
   },
 }));
 
@@ -206,6 +207,9 @@ beforeEach(() => {
   );
   mocked.replayDirective.mockReturnValue(
     fakeCommand({ status: "ok", data: { executed: 4 } }) as never,
+  );
+  mocked.notifyDirectiveExecuted.mockReturnValue(
+    fakeCommand({ status: "ok", data: null }) as never,
   );
   refreshDirectivesMock.mockResolvedValue(true);
   suggestDirectivePinyinMock.mockResolvedValue("da kai ji shi ben");
@@ -828,6 +832,7 @@ describe("指令触发", () => {
     expect(mocked.transcribeFile).not.toHaveBeenCalled();
     expect(findDirectiveByPinyinMock).toHaveBeenCalled();
     expect(mocked.replayDirective).toHaveBeenCalledWith("d-1");
+    expect(mocked.notifyDirectiveExecuted).toHaveBeenCalledWith("打开记事本");
     expect(serviceState.history[0]).toMatchObject({ text: "你好", kind: "directive" });
     // 指令展示字段回填：口语拼音、命中标记、命中指令名
     expect(serviceState.history[0]).toMatchObject({
@@ -881,6 +886,7 @@ describe("指令触发", () => {
     await handleDirectiveTrigger();
 
     expect(mockedToast.error).toHaveBeenCalledWith(m.directives_replay_failed());
+    expect(mocked.notifyDirectiveExecuted).not.toHaveBeenCalled();
   });
 
   it("服务未运行时直接忽略", async () => {

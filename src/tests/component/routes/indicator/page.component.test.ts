@@ -114,13 +114,27 @@ describe("悬浮指示页", () => {
     stubSnapshot(
       snapshot({
         activity: "notice",
-        notice: "成长、权力",
+        notice: { kind: "quick_lexicon", text: "成长、权力" },
       }),
     );
     render(Page);
 
     await waitFor(() => {
       expect(screen.getByText("Collected: 成长、权力")).not.toBeNull();
+    });
+  });
+
+  it("指令通知态显示指令执行文案", async () => {
+    stubSnapshot(
+      snapshot({
+        activity: "notice",
+        notice: { kind: "directive", text: "打开记事本" },
+      }),
+    );
+    render(Page);
+
+    await waitFor(() => {
+      expect(screen.getByText("Executed: 打开记事本")).not.toBeNull();
     });
   });
 
