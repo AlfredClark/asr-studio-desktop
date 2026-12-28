@@ -397,7 +397,7 @@
               onCheckedChange={() => toggleCheck(entry.id)}
               aria-label={entry.text}
             />
-            <p class="min-w-0 flex-1 truncate text-sm">
+            <p class="min-w-0 flex-1 cursor-text truncate text-sm select-text">
               <span class="font-medium">{entry.text}</span>
               <span class="text-muted-foreground"> [{entry.pinyin}]</span>
             </p>

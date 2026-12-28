@@ -248,7 +248,10 @@
         {#if shownPath}
           <div class="flex items-center gap-2">
             <span class="shrink-0 text-muted-foreground">{m.models_detail_path_label()}</span>
-            <span class="min-w-0 flex-1 truncate text-right" title={shownPath}>
+            <span
+              class="min-w-0 flex-1 cursor-text truncate text-right select-text"
+              title={shownPath}
+            >
               {shownPath}
             </span>
             <Button

@@ -261,6 +261,41 @@
     font-weight: var(--app-font-weight);
     font-size: var(--app-font-size);
   }
+  /* 桌面应用默认禁止拖选普通界面文案，仅输入控件与显式 `select-text` 区域开放选择 */
+  html,
+  body {
+    cursor: default;
+    -webkit-user-select: none;
+    user-select: none;
+  }
+  /* 模态框经 portal 挂载时同样锁定普通文案，不因脱离页面容器而恢复可选 */
+  [role="dialog"],
+  [role="alertdialog"],
+  [data-slot="dialog-content"],
+  [data-slot="alert-dialog-content"] {
+    cursor: default;
+    -webkit-user-select: none;
+    user-select: none;
+  }
+  img,
+  svg {
+    -webkit-user-drag: none;
+  }
+  input,
+  textarea,
+  [contenteditable="true"],
+  [contenteditable="plaintext-only"] {
+    -webkit-user-select: text;
+    user-select: text;
+  }
+  textarea,
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]):not(
+      [type="file"]
+    ):not([type="button"]):not([type="submit"]):not([type="reset"]),
+  [contenteditable="true"],
+  [contenteditable="plaintext-only"] {
+    cursor: text;
+  }
 }
 
 /* 独立悬浮指示窗：页面整体透明且禁止滚动，HUD 使用固定像素尺寸不随全局字号缩放 */

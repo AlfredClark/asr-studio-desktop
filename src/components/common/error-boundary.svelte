@@ -56,7 +56,9 @@
         </CardHeader>
         <CardContent class="flex-1 overflow-y-auto">
           {#if isDev}
-            <pre class="font-mono text-sm text-wrap text-destructive">{error instanceof Error
+            <pre
+              class="cursor-text font-mono text-sm text-wrap text-destructive select-text">{error instanceof
+              Error
                 ? `${error.name}: ${error.message}\n${error.stack}`
                 : String(error)}</pre>
           {/if}

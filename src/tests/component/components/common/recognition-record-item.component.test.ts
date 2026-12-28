@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen } from "@testing-library/svelte";
+import { cleanup, fireEvent, render, screen } from "@testing-library/svelte";
 import Component from "../../../../components/common/recognition-record-item.svelte";
 import type { RecognitionRecord } from "#libs/hooks/service.svelte";
 
@@ -101,5 +101,22 @@ describe("识别记录行", () => {
     );
 
     expect(screen.getByText("打开记事本[记事本]")).not.toBeNull();
+  });
+
+  it("点击与键盘可切换展开状态", async () => {
+    const onToggle = vi.fn();
+    render(Component, {
+      props: { record: record({ text: "你好世界" }), open: false, onToggle },
+    });
+
+    const row = screen.getByRole("button");
+    await fireEvent.click(row);
+    expect(onToggle).toHaveBeenCalledTimes(1);
+
+    await fireEvent.keyDown(row, { key: "Enter" });
+    expect(onToggle).toHaveBeenCalledTimes(2);
+
+    await fireEvent.keyDown(row, { key: " " });
+    expect(onToggle).toHaveBeenCalledTimes(3);
   });
 });

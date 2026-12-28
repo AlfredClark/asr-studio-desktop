@@ -21,7 +21,8 @@
     {#if updaterState.latest.body}
       <!-- ScrollArea 需要确定高度：固定可视高度，避免 max-height 下 viewport 高度不收敛 -->
       <ScrollArea class="h-40 rounded-lg bg-muted">
-        <pre class="p-3 text-xs whitespace-pre-wrap">{updaterState.latest.body}</pre>
+        <pre class="cursor-text p-3 text-xs whitespace-pre-wrap select-text">{updaterState.latest
+            .body}</pre>
       </ScrollArea>
     {/if}
     <div>

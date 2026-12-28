@@ -36,6 +36,22 @@
     return `${record.text}${pinyinPart}`;
   }
 
+  /** 拖选文本时不触发展开切换：有非折叠选区时视为复制操作 */
+  function handleRowClick(): void {
+    const selection = typeof window === "undefined" ? null : window.getSelection();
+    if (selection != null && !selection.isCollapsed && selection.toString().length > 0) {
+      return;
+    }
+    onToggle();
+  }
+
+  /** 键盘展开/收起：保持 role="button" 的可达性 */
+  function handleRowKeydown(event: KeyboardEvent): void {
+    if (event.key !== "Enter" && event.key !== " ") return;
+    event.preventDefault();
+    onToggle();
+  }
+
   /** 记录来源徽标文案 */
   function kindLabel(kind: RecognitionRecord["kind"]): string {
     return kind === "directive"
@@ -58,21 +74,23 @@
   }
 </script>
 
-<button
-  type="button"
-  class="flex w-full items-start gap-2 rounded-lg bg-muted/50 px-2.5 py-2 text-left hover:bg-muted"
+<div
+  role="button"
+  tabindex="0"
+  class="flex w-full cursor-default items-start gap-2 rounded-lg bg-muted/50 px-2.5 py-2 text-left hover:bg-muted"
   aria-expanded={open}
-  onclick={onToggle}
+  onclick={handleRowClick}
+  onkeydown={handleRowKeydown}
 >
   <div class="min-w-0 flex-1">
     {#if record.kind === "directive"}
-      <p class={open ? "text-sm whitespace-pre-wrap" : "line-clamp-2 text-sm"}>
+      <p class={["cursor-text text-sm select-text", open ? "whitespace-pre-wrap" : "line-clamp-2"]}>
         {directiveDisplay(record)}{#if !record.directiveHit}
           <span class="text-muted-foreground">[{m.service_history_directive_missed()}]</span>
         {/if}
       </p>
     {:else if record.segments.length > 0}
-      <p class={open ? "text-sm whitespace-pre-wrap" : "line-clamp-2 text-sm"}>
+      <p class={["cursor-text text-sm select-text", open ? "whitespace-pre-wrap" : "line-clamp-2"]}>
         {#each record.segments as segment, index (index)}
           {#if segment.kind === "original"}<s class="text-muted-foreground">
               {segment.text}
@@ -82,7 +100,7 @@
         {/each}
       </p>
     {:else}
-      <p class={open ? "text-sm whitespace-pre-wrap" : "line-clamp-2 text-sm"}>
+      <p class={["cursor-text text-sm select-text", open ? "whitespace-pre-wrap" : "line-clamp-2"]}>
         {record.text}
       </p>
     {/if}
@@ -95,4 +113,4 @@
   <Badge variant="secondary" class="shrink-0">
     {kindLabel(record.kind)}
   </Badge>
-</button>
+</div>

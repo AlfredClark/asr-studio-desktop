@@ -14,6 +14,8 @@
     portalProps,
     children,
     showCloseButton = true,
+    // 由应用全局 user-select 规则统一管理选择行为，不让 bits-ui 在指针按下时写内联 user-select: text
+    preventOverflowTextSelection = false,
     ...restProps
   }: WithoutChildrenOrChild<DialogPrimitive.ContentProps> & {
     portalProps?: WithoutChildrenOrChild<ComponentProps<typeof DialogPortal>>;
@@ -27,6 +29,7 @@
   <DialogPrimitive.Content
     bind:ref
     data-slot="dialog-content"
+    {preventOverflowTextSelection}
     class={cn(
       "fixed top-1/2 left-1/2 z-50 grid w-full max-w-[calc(100%_-_2rem)] -translate-x-1/2 -translate-y-1/2 gap-4 rounded-xl bg-popover p-4 text-sm text-popover-foreground ring-1 ring-foreground/10 duration-100 outline-none sm:max-w-sm data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95",
       className,
