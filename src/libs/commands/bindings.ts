@@ -250,8 +250,8 @@ export type CommandError =
  *  → 需要运行时副作用则加进 `apply_runtime_effects` → `reset_patch` 补默认值
  *  → 需跨键规整（如托盘关闭时禁最小化）则加进 `coerce_patch` → `cargo test` 重生成绑定。
  * 
- *  只有**改动已有字段的语义或位置**时才需要递增 `CURRENT_SCHEMA_VERSION` 并在 `MIGRATIONS`
- *  末尾补一级迁移，否则老用户配置会静默失效（纯新增字段由 `Default` + 容错读取兜住）。
+ *  `CURRENT_SCHEMA_VERSION` 与应用大版本对齐：仅大版本发布时递增，并在 `MIGRATIONS`
+ *  末尾补一级迁移；同一大版本内调整配置结构不递增 schema。
  *  布尔开关天然扁平并存（与 `store` 扁平键一一对应），不为 lint 拆结构。
  */
 export type Config = Config_Serialize | Config_Deserialize;
@@ -421,8 +421,8 @@ export type ConfigPatch_Serialize = {
  *  → 需要运行时副作用则加进 `apply_runtime_effects` → `reset_patch` 补默认值
  *  → 需跨键规整（如托盘关闭时禁最小化）则加进 `coerce_patch` → `cargo test` 重生成绑定。
  * 
- *  只有**改动已有字段的语义或位置**时才需要递增 `CURRENT_SCHEMA_VERSION` 并在 `MIGRATIONS`
- *  末尾补一级迁移，否则老用户配置会静默失效（纯新增字段由 `Default` + 容错读取兜住）。
+ *  `CURRENT_SCHEMA_VERSION` 与应用大版本对齐：仅大版本发布时递增，并在 `MIGRATIONS`
+ *  末尾补一级迁移；同一大版本内调整配置结构不递增 schema。
  *  布尔开关天然扁平并存（与 `store` 扁平键一一对应），不为 lint 拆结构。
  */
 export type Config_Deserialize = {
@@ -515,8 +515,8 @@ export type Config_Deserialize = {
  *  → 需要运行时副作用则加进 `apply_runtime_effects` → `reset_patch` 补默认值
  *  → 需跨键规整（如托盘关闭时禁最小化）则加进 `coerce_patch` → `cargo test` 重生成绑定。
  * 
- *  只有**改动已有字段的语义或位置**时才需要递增 `CURRENT_SCHEMA_VERSION` 并在 `MIGRATIONS`
- *  末尾补一级迁移，否则老用户配置会静默失效（纯新增字段由 `Default` + 容错读取兜住）。
+ *  `CURRENT_SCHEMA_VERSION` 与应用大版本对齐：仅大版本发布时递增，并在 `MIGRATIONS`
+ *  末尾补一级迁移；同一大版本内调整配置结构不递增 schema。
  *  布尔开关天然扁平并存（与 `store` 扁平键一一对应），不为 lint 拆结构。
  */
 export type Config_Serialize = {

@@ -124,8 +124,9 @@ Svelte 组件 → libs/commands（链式 API）→ commands/（Rust 薄封装）
 
 ### 配置（`cores/config.rs`）
 
-- 新增 / 变更配置项必须同步 `CURRENT_SCHEMA_VERSION` 与 `MIGRATIONS` 迁移链（仅改动已有字段语义时才递增版本），否则老用户配置会静默失效。
+- `CURRENT_SCHEMA_VERSION` 与应用大版本对齐，仅大版本发布时递增并同步 `MIGRATIONS` 迁移链；同一大版本内调整配置结构不递增 schema。
 - 配置写锁三入口：`update` / `save_locale` / `migrate`（内部函数不加锁）；新增写入路径必须走其一。
+- `config.json` 由配置专用序列化器按 `CONFIG_KEY_ORDER` 分类顺序落盘，未知键按字母序置尾；新增配置键必须同步该清单（单测校验）。
 - `update` 内幂等 `migrate`；存储不可用直接失败（不基于回落默认值决策）；自启落盘失败回滚操作系统状态。
 
 ### 崩溃边界（`cores/system.rs` + `components/common/error-boundary.svelte`）

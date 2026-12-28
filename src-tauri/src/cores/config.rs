@@ -1,12 +1,13 @@
 //! 配置中心：后端 `config.json` 的读写、迁移与运行时副作用（语言/自启/托盘/窗口恢复）。
 
 use anyhow::Context;
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::ser::SerializeMap;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Map, Value};
 use specta::Type;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU16, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use tauri::Runtime;
 use tauri_plugin_store::{Store, StoreExt};
 
@@ -88,8 +89,57 @@ const KEY_PINYIN_CORRECTION_RULES: &str = "pinyin_correction_rules";
 const KEY_PINYIN_CORRECTION_APPLY_RECOGNITION: &str = "pinyin_correction_apply_recognition";
 /// 拼音纠正是否应用于指令在配置文件中的键名；默认开启
 const KEY_PINYIN_CORRECTION_APPLY_DIRECTIVE: &str = "pinyin_correction_apply_directive";
-/// 当前配置结构版本：变更字段语义时递增，并在迁移链中补对应升级步骤
-pub const CURRENT_SCHEMA_VERSION: u32 = 2;
+/// 配置落盘的规范键顺序：按分类分组，未知键由序列化器按字母序追加到末尾。
+/// 新增配置键必须同步此清单（单测校验与 `write_entries` 的写入集合一致）。
+const CONFIG_KEY_ORDER: &[&str] = &[
+    // 元信息
+    KEY_SCHEMA_VERSION,
+    // 通用
+    KEY_LOCALE,
+    KEY_AUTO_START,
+    KEY_REMEMBER_WINDOW,
+    KEY_AUTO_CHECK_UPDATE,
+    KEY_CLOSE_BEHAVIOR,
+    // 托盘与悬浮指示
+    KEY_TRAY_ENABLED,
+    KEY_SHOW_RECORDING_INDICATOR,
+    KEY_INDICATOR_POSITION,
+    KEY_INDICATOR_MARGIN,
+    KEY_INDICATOR_ACCENT,
+    KEY_INDICATOR_OPACITY,
+    KEY_INDICATOR_SHAPE,
+    KEY_INDICATOR_THEME,
+    KEY_INDICATOR_BORDER,
+    // 快捷键
+    KEY_SHORTCUT_QUICK_OPEN,
+    KEY_SHORTCUT_VOICE,
+    KEY_SHORTCUT_QUICK_LEXICON,
+    KEY_SHORTCUT_DIRECTIVE,
+    KEY_SHORTCUT_OUTPUT,
+    KEY_SHORTCUT_PASTE_RESTORE,
+    KEY_SHORTCUT_PASTE_SHORTCUT,
+    // 词库与模型
+    KEY_QUICK_LEXICON_GROUP,
+    KEY_ACTIVE_LEXICON_GROUPS,
+    KEY_CUSTOM_MODEL_DIRS,
+    // 识别与文本处理
+    KEY_STRIP_TRAILING_PUNCT,
+    KEY_NUMBER_CONVERSION,
+    KEY_PINYIN_CORRECTION_ENABLED,
+    KEY_PINYIN_CORRECTION_RULES,
+    KEY_PINYIN_CORRECTION_APPLY_RECOGNITION,
+    KEY_PINYIN_CORRECTION_APPLY_DIRECTIVE,
+    KEY_ASR_LANGUAGE,
+    // 服务
+    KEY_SERVICE_MODE,
+    KEY_SERVICE_SERVER_PATH,
+    KEY_SERVICE_PORT,
+    KEY_SERVICE_THREADS,
+    KEY_SERVICE_PROVIDER,
+];
+
+/// 当前配置结构版本：与应用大版本对齐，仅大版本发布时递增并在迁移链补对应步骤
+pub const CURRENT_SCHEMA_VERSION: u32 = 1;
 
 /// 悬浮指示间距（逻辑像素）允许的最小值
 pub const INDICATOR_MARGIN_MIN: u16 = 0;
@@ -668,8 +718,8 @@ impl NumberConversion {
 /// → 需要运行时副作用则加进 `apply_runtime_effects` → `reset_patch` 补默认值
 /// → 需跨键规整（如托盘关闭时禁最小化）则加进 `coerce_patch` → `cargo test` 重生成绑定。
 ///
-/// 只有**改动已有字段的语义或位置**时才需要递增 `CURRENT_SCHEMA_VERSION` 并在 `MIGRATIONS`
-/// 末尾补一级迁移，否则老用户配置会静默失效（纯新增字段由 `Default` + 容错读取兜住）。
+/// `CURRENT_SCHEMA_VERSION` 与应用大版本对齐：仅大版本发布时递增，并在 `MIGRATIONS`
+/// 末尾补一级迁移；同一大版本内调整配置结构不递增 schema。
 /// 布尔开关天然扁平并存（与 `store` 扁平键一一对应），不为 lint 拆结构。
 #[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -1558,7 +1608,7 @@ pub fn setup(app: &tauri::App) {
     apply_locale(locale);
     // 存储不可用时跳过自启 enforcement：此时 `load_config` 全回落默认值，
     // 若按 `false` 执行会误关用户自启；只记日志，待恢复后下次启动按盘纠正
-    if app.handle().store(STORE_FILE).is_err() {
+    if open_config_store(app.handle()).is_err() {
         log::warn!("skipping autostart enforcement and window restore: {STORE_FILE} unavailable");
         // 窗口初始不可见，任何提前返回前必须显示，否则应用永久黑屏
         show_windows(handle);
@@ -1940,7 +1990,7 @@ fn lock_config() -> std::sync::MutexGuard<'static, ()> {
 pub fn update(app: &tauri::AppHandle, patch: &ConfigPatch) -> anyhow::Result<Config> {
     // 串行化并发更新；`store` 打不开时直接失败，避免基于陈旧 `before` 做自启决策
     let _guard = lock_config();
-    if app.store(STORE_FILE).is_err() {
+    if open_config_store(app).is_err() {
         anyhow::bail!("failed to open {STORE_FILE}: store unavailable");
     }
     // 幂等迁移：保证任何写入前磁盘已升到当前版本，不依赖调用方先调 `migrate`
@@ -2156,7 +2206,7 @@ fn needs_locale_apply(before: &Config, after: &Config) -> bool {
 /// 逐键写入补丁：只写提交的键 + 版本号，不做整包覆盖。
 /// 调用方必须已持 `lock_config` 守卫（当前为 `update` / `save_locale`），本函数不重复加锁。
 fn apply_patch(app: &tauri::AppHandle, patch: &ConfigPatch) -> anyhow::Result<()> {
-    let store = app.store(STORE_FILE)?;
+    let store = open_config_store(app)?;
     for (key, value) in write_entries(patch) {
         store.set(key, value);
     }
@@ -2377,12 +2427,58 @@ fn write_pinyin_correction_entries(patch: &ConfigPatch) -> Vec<(&'static str, Va
     entries
 }
 
+/// 按外部分类顺序输出 JSON 对象的序列化适配器，绕开 `serde_json::Map` 的键排序
+struct OrderedConfig<'a> {
+    entries: Vec<(&'a str, &'a Value)>,
+}
+
+impl Serialize for OrderedConfig<'_> {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        let mut map = serializer.serialize_map(Some(self.entries.len()))?;
+        for (key, value) in &self.entries {
+            map.serialize_entry(key, value)?;
+        }
+        map.end()
+    }
+}
+
+/// `config.json` 专用序列化器：已知键按 `CONFIG_KEY_ORDER` 分类排序，未知键按字母序追加
+fn serialize_config(
+    cache: &HashMap<String, Value>,
+) -> Result<Vec<u8>, Box<dyn std::error::Error + Send + Sync>> {
+    let mut entries: Vec<(&str, &Value)> = Vec::with_capacity(cache.len());
+    for key in CONFIG_KEY_ORDER {
+        if let Some(value) = cache.get(*key) {
+            entries.push((*key, value));
+        }
+    }
+    let mut extras: Vec<(&str, &Value)> = cache
+        .iter()
+        .filter(|(key, _)| !CONFIG_KEY_ORDER.contains(&key.as_str()))
+        .map(|(key, value)| (key.as_str(), value))
+        .collect();
+    extras.sort_by(|left, right| left.0.cmp(right.0));
+    entries.extend(extras);
+    serde_json::to_vec_pretty(&OrderedConfig { entries }).map_err(Into::into)
+}
+
+/// 打开配置 store：首次创建时挂上配置专用序列化器，后续复用同一实例
+fn open_config_store(app: &tauri::AppHandle) -> anyhow::Result<Arc<Store<tauri::Wry>>> {
+    app.store_builder(STORE_FILE)
+        .serialize(serialize_config)
+        .build()
+        .context(format!("failed to open {STORE_FILE}"))
+}
+
 /// 读取某个键的原始值；打开配置文件失败时记日志并返回 `None`（读路径一律不阻断）。
 ///
 /// 注意：`update` / `setup` 的决策路径不依赖此回落——`update` 在存储不可用时直接失败，
 /// `setup` 在存储不可用时跳过自启 enforcement，避免基于全默认快照误决策。
 fn read_key(app: &tauri::AppHandle, key: &str) -> Option<Value> {
-    let store = match app.store(STORE_FILE) {
+    let store = match open_config_store(app) {
         Ok(store) => store,
         Err(err) => {
             log::warn!("failed to open {STORE_FILE}: {err:#}");
@@ -2397,7 +2493,7 @@ fn read_key(app: &tauri::AppHandle, key: &str) -> Option<Value> {
 type Migration = fn(&mut Map<String, Value>);
 
 /// 迁移链：索引即源版本号，长度必须等于 `CURRENT_SCHEMA_VERSION`
-const MIGRATIONS: &[Migration] = &[migrate_v0_to_v1, migrate_v1_to_v2];
+const MIGRATIONS: &[Migration] = &[migrate_v0_to_v1];
 
 /// v0 → v1：引入结构版本键，并把早期写坏的 `locale` 就地规整为合法标签，
 /// 使磁盘值与运行时读取语义一致（读取侧本就经 `Locale::parse` 容错）
@@ -2408,23 +2504,6 @@ fn migrate_v0_to_v1(map: &mut Map<String, Value>) {
             Value::from(Locale::parse(raw).as_str()),
         );
     }
-}
-
-/// v1 → v2：生效分组由单选改多选；旧 `active_lexicon_group` 字符串转为单元素
-/// 数组后删旧键（`"global"` 与空值即空数组，全局组本就恒生效）
-fn migrate_v1_to_v2(map: &mut Map<String, Value>) {
-    const LEGACY_KEY: &str = "active_lexicon_group";
-    let Some(raw) = map.remove(LEGACY_KEY) else {
-        return;
-    };
-    let id = raw.as_str().map_or_default(str::trim);
-    if id.is_empty() || id == crate::cores::lexicon::GLOBAL_GROUP_ID {
-        return;
-    }
-    map.insert(
-        KEY_ACTIVE_LEXICON_GROUPS.to_owned(),
-        Value::from(vec![Value::from(id)]),
-    );
 }
 
 /// 读取快照里的结构版本；缺失或脏值一律视为 `0`
@@ -2472,7 +2551,7 @@ pub fn migrate(app: &tauri::AppHandle) {
 /// 首次落库会直接写上当前版本号，迁移必须跑在任何写入之前，否则旧盘再也升不上来。
 /// `update` 内已幂等调用，此处供 `setup` 首行调用。
 fn migrate_inner(app: &tauri::AppHandle) {
-    let store = match app.store(STORE_FILE) {
+    let store = match open_config_store(app) {
         Ok(store) => store,
         Err(err) => {
             log::warn!("failed to open {STORE_FILE}: {err:#}");
@@ -2616,7 +2695,7 @@ mod tests {
         let raw = serde_json::to_value(&config).expect("config serializes");
         assert_eq!(
             raw,
-            json!({ "locale": "zh-CN", "auto_start": true, "remember_window": true, "auto_check_update": true, "tray_enabled": false, "show_recording_indicator": false, "indicator_position": "top", "indicator_margin": 120, "indicator_accent": "violet", "indicator_opacity": 82, "indicator_shape": "rounded", "indicator_theme": "system", "indicator_border": false, "close_behavior": "minimize_to_tray", "shortcut_quick_open": "Ctrl+Shift+O", "shortcut_voice": "Ctrl+Alt+V", "shortcut_quick_lexicon": "Ctrl+Alt+Q", "shortcut_directive": "Ctrl+Alt+D", "quick_lexicon_group": "g-work", "shortcut_output": "paste", "shortcut_paste_restore": true, "shortcut_paste_shortcut": "ctrl_shift_v", "custom_model_dirs": { "sense-voice-int8": "/models/custom" }, "active_lexicon_groups": ["work", "dialect"], "strip_trailing_punct": "，。！", "number_conversion": "chinese_upper", "pinyin_correction_enabled": true, "pinyin_correction_rules": ["z_zh", "n_l"], "pinyin_correction_apply_recognition": true, "pinyin_correction_apply_directive": false, "asr_language": "auto", "service_mode": "external", "service_server_path": "/opt/sherpa-onnx/bin/server", "service_port": 7006, "service_threads": 4, "service_provider": "cuda", "schema_version": 2 })
+            json!({ "locale": "zh-CN", "auto_start": true, "remember_window": true, "auto_check_update": true, "tray_enabled": false, "show_recording_indicator": false, "indicator_position": "top", "indicator_margin": 120, "indicator_accent": "violet", "indicator_opacity": 82, "indicator_shape": "rounded", "indicator_theme": "system", "indicator_border": false, "close_behavior": "minimize_to_tray", "shortcut_quick_open": "Ctrl+Shift+O", "shortcut_voice": "Ctrl+Alt+V", "shortcut_quick_lexicon": "Ctrl+Alt+Q", "shortcut_directive": "Ctrl+Alt+D", "quick_lexicon_group": "g-work", "shortcut_output": "paste", "shortcut_paste_restore": true, "shortcut_paste_shortcut": "ctrl_shift_v", "custom_model_dirs": { "sense-voice-int8": "/models/custom" }, "active_lexicon_groups": ["work", "dialect"], "strip_trailing_punct": "，。！", "number_conversion": "chinese_upper", "pinyin_correction_enabled": true, "pinyin_correction_rules": ["z_zh", "n_l"], "pinyin_correction_apply_recognition": true, "pinyin_correction_apply_directive": false, "asr_language": "auto", "service_mode": "external", "service_server_path": "/opt/sherpa-onnx/bin/server", "service_port": 7006, "service_threads": 4, "service_provider": "cuda", "schema_version": 1 })
         );
         let back: Config = serde_json::from_value(raw).expect("config deserializes");
         assert_eq!(back, config);
@@ -3291,27 +3370,6 @@ mod tests {
                 expected.into_iter().map(String::from).collect::<Vec<_>>()
             );
         }
-    }
-
-    #[test]
-    fn migrate_v1_to_v2_converts_single_active_group() {
-        let mut single = Map::from_iter([("active_lexicon_group".to_owned(), Value::from("work"))]);
-        migrate_v1_to_v2(&mut single);
-        assert_eq!(
-            single.get("active_lexicon_groups"),
-            Some(&Value::from(vec![Value::from("work")]))
-        );
-        assert!(!single.contains_key("active_lexicon_group"));
-
-        // 全局与空值即空数组（全局恒生效，无需落盘）
-        let mut global =
-            Map::from_iter([("active_lexicon_group".to_owned(), Value::from("global"))]);
-        migrate_v1_to_v2(&mut global);
-        assert!(!global.contains_key("active_lexicon_groups"));
-
-        let mut missing = Map::new();
-        migrate_v1_to_v2(&mut missing);
-        assert!(missing.is_empty());
     }
 
     #[test]
@@ -4135,6 +4193,56 @@ mod tests {
     /// 把 JSON fixture 转成迁移链使用的快照
     fn snapshot(raw: &Value) -> Map<String, Value> {
         raw.as_object().cloned().expect("fixture is an object")
+    }
+
+    #[test]
+    fn config_key_order_covers_all_written_keys() {
+        let written = keys_of(&write_entries(&reset_patch()));
+        assert_eq!(CONFIG_KEY_ORDER.len(), written.len());
+        let mut expected = written;
+        expected.sort_unstable();
+        let mut actual = CONFIG_KEY_ORDER.to_vec();
+        actual.sort_unstable();
+        let mut unique = actual.clone();
+        unique.dedup();
+        assert_eq!(
+            unique.len(),
+            actual.len(),
+            "CONFIG_KEY_ORDER 不得包含重复键"
+        );
+        assert_eq!(actual, expected, "CONFIG_KEY_ORDER 必须覆盖全部配置键");
+    }
+
+    #[test]
+    fn config_serialization_uses_category_order_and_keeps_unknown_keys() {
+        let mut cache = HashMap::new();
+        for key in CONFIG_KEY_ORDER {
+            cache.insert((*key).to_owned(), Value::Null);
+        }
+        cache.insert(KEY_LOCALE.to_owned(), json!("zh-CN"));
+        cache.insert(KEY_SCHEMA_VERSION.to_owned(), json!(1));
+        cache.insert(KEY_SERVICE_PORT.to_owned(), json!(7006));
+        cache.insert("zzz_unknown".to_owned(), json!(1));
+        cache.insert("aaa_unknown".to_owned(), json!(true));
+
+        let bytes = serialize_config(&cache).expect("config serializes");
+        let text = String::from_utf8(bytes.clone()).expect("serialized JSON is UTF-8");
+        let mut last = 0;
+        for key in CONFIG_KEY_ORDER {
+            let position = text
+                .find(&format!("\"{key}\""))
+                .unwrap_or_else(|| panic!("missing key {key}"));
+            assert!(position > last, "key order broken at {key}");
+            last = position;
+        }
+        let first_extra = text.find("\"aaa_unknown\"").expect("first extra key");
+        let second_extra = text.find("\"zzz_unknown\"").expect("second extra key");
+        assert!(last < first_extra && first_extra < second_extra);
+
+        let parsed: Value = serde_json::from_slice(&bytes).expect("valid JSON object");
+        assert_eq!(parsed.get(KEY_LOCALE), Some(&json!("zh-CN")));
+        assert_eq!(parsed.get(KEY_SERVICE_PORT), Some(&json!(7006)));
+        assert_eq!(parsed.get("aaa_unknown"), Some(&json!(true)));
     }
 
     #[test]
