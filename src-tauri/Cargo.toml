@@ -66,6 +66,10 @@ libc = "0.2"
 x11rb = "0.14"
 # Wayland 悬浮指示：访问 GTK 窗口配置 layer-shell / 鼠标穿透；经 tauri/tao 引入，已在依赖树内
 gtk = "0.19"
+# KDE KWin Wayland 文本输出：调 KWin 私有 EIS D-Bus 接口，复用现有 zbus 5.19 版本避免重复大版本
+zbus = { version = "5.19.0", default-features = false, features = ["async-io", "blocking-api"] }
+# 纯 Rust libei/EIS 协议实现（ei_text）：避免依赖系统 libei 开发头文件与 C FFI
+reis = "0.7.1"
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 tauri-plugin-updater = "2"

@@ -9,6 +9,9 @@ use specta::Type;
 
 use super::focus::{FocusKind, check_focus};
 
+#[cfg(target_os = "linux")]
+mod linux_kwin_eis;
+
 /// 实际投递通道：成功走配置项，降级走剪贴板
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "snake_case")]
@@ -234,12 +237,36 @@ pub fn with_enigo<R>(
     })
 }
 
-/// 模拟输入法：Unicode 逐字注入（等价于 demo 的 `SendInput` 做法），跨平台走 `enigo`
+/// 模拟输入法：Linux Wayland 走 `KWin` EIS `ei_text`，其余桌面端走 enigo 逐字注入
+#[cfg(target_os = "linux")]
+fn ime_type_text(text: &str) -> anyhow::Result<()> {
+    if crate::cores::system::is_wayland_session() {
+        return linux_kwin_eis::type_text(text);
+    }
+    enigo_type_text(text)
+}
+
+/// 模拟输入法：非 Linux 桌面端走 enigo，移动端无此能力
+#[cfg(all(
+    not(target_os = "linux"),
+    not(any(target_os = "android", target_os = "ios"))
+))]
+fn ime_type_text(text: &str) -> anyhow::Result<()> {
+    enigo_type_text(text)
+}
+
+/// 模拟输入法；移动端无此能力，直接返回错误走降级
+#[cfg(any(target_os = "android", target_os = "ios"))]
+fn ime_type_text(_text: &str) -> anyhow::Result<()> {
+    Err(anyhow::anyhow!("ime input is not supported on mobile"))
+}
+
+/// enigo 逐字注入（Windows / macOS / Linux X11）：Unicode 逐字注入（等价于 demo 的 `SendInput` 做法）
 ///
 /// 阻塞调用方线程约输入时长；调用方在 `spawn_blocking` 内执行，不占异步运行时。
-/// macOS 需辅助功能权限，Linux Wayland 下受限，失败由调用方降级。
+/// macOS 需辅助功能权限；Linux Wayland 由 `KWin` EIS 分支处理，不走这里。
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-fn ime_type_text(text: &str) -> anyhow::Result<()> {
+fn enigo_type_text(text: &str) -> anyhow::Result<()> {
     use anyhow::Context;
     use enigo::Keyboard;
 
@@ -247,12 +274,6 @@ fn ime_type_text(text: &str) -> anyhow::Result<()> {
         enigo.text(text).context("failed to type text")?;
         Ok(())
     })
-}
-
-/// 模拟输入法；移动端无此能力，直接返回错误走降级
-#[cfg(any(target_os = "android", target_os = "ios"))]
-fn ime_type_text(_text: &str) -> anyhow::Result<()> {
-    Err(anyhow::anyhow!("ime input is not supported on mobile"))
 }
 
 /// 发粘贴键：先等剪贴板落定（150ms，与 demo 一致），再按住修饰键点按 V 后松开。

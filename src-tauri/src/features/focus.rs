@@ -68,7 +68,21 @@ fn check_platform() -> FocusKind {
 
 #[cfg(target_os = "linux")]
 fn check_platform() -> FocusKind {
-    check_x11_focus().unwrap_or(FocusKind::Unknown)
+    resolve_linux_focus(crate::cores::system::is_wayland_session(), check_x11_focus)
+}
+
+/// Linux 焦点预检：Wayland 下 `XWayland` 根窗口不代表无焦点，直接按未知放行；
+/// 仅 X11 使用根窗口判定（Wayland 下不触发 X11 连接查询）
+#[cfg(target_os = "linux")]
+fn resolve_linux_focus(
+    is_wayland: bool,
+    x11_focus: impl FnOnce() -> Option<FocusKind>,
+) -> FocusKind {
+    if is_wayland {
+        FocusKind::Unknown
+    } else {
+        x11_focus().unwrap_or(FocusKind::Unknown)
+    }
 }
 
 /// Linux X11 焦点预检：聚焦落在根窗口（无窗口持有焦点）即高置信不可输入；
@@ -139,13 +153,18 @@ mod tests {
         assert_eq!(check_focus(), FocusKind::Unknown);
     }
 
-    /// Linux 有 X 即查根窗口、无 X 即回落：两种结论都合法，不断言具体值
+    /// Linux Wayland 不采信 `XWayland` 根窗口结论；X11 保持原有判定
     #[cfg(target_os = "linux")]
     #[test]
-    fn linux_reports_known_verdict() {
-        assert!(matches!(
-            check_focus(),
-            FocusKind::Unknown | FocusKind::NonEditable
-        ));
+    fn linux_resolves_wayland_and_x11_focus() {
+        assert_eq!(
+            resolve_linux_focus(true, || Some(FocusKind::NonEditable)),
+            FocusKind::Unknown
+        );
+        assert_eq!(
+            resolve_linux_focus(false, || Some(FocusKind::NonEditable)),
+            FocusKind::NonEditable
+        );
+        assert_eq!(resolve_linux_focus(false, || None), FocusKind::Unknown);
     }
 }
