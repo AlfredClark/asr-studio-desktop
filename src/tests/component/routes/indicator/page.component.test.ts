@@ -23,6 +23,7 @@ function snapshot(partial: Partial<IndicatorSnapshot> = {}): IndicatorSnapshot {
     theme: "dark",
     border: true,
     recognizing_kind: "text",
+    notice: null,
     enabled: true,
     ...partial,
   };
@@ -106,6 +107,20 @@ describe("悬浮指示页", () => {
 
     await waitFor(() => {
       expect(screen.getByText("Recognizing directive…")).not.toBeNull();
+    });
+  });
+
+  it("通知态显示收录结果文案", async () => {
+    stubSnapshot(
+      snapshot({
+        activity: "notice",
+        notice: "成长、权力",
+      }),
+    );
+    render(Page);
+
+    await waitFor(() => {
+      expect(screen.getByText("Collected: 成长、权力")).not.toBeNull();
     });
   });
 

@@ -1,6 +1,7 @@
 <script lang="ts">
   // 录制/识别悬浮指示胶囊：纯显示、固定紧凑尺寸，颜色走 HUD 令牌并支持深/浅主题与强调色。
   // 录音态：强调色呼吸圆点 + 9 柱单波流动菱形波形；识别态：旋转指示 + 文案 + 三点错峰明灭。
+  import CheckIcon from "@lucide/svelte/icons/check";
   import type {
     IndicatorAccent,
     IndicatorRecognitionKind,
@@ -46,9 +47,10 @@
     theme = "dark",
     border = true,
     recognizingKind = "text",
+    notice = "",
   }: {
-    /** 展示活动态：仅录音或识别 */
-    activity: "recording" | "recognizing";
+    /** 展示活动态：录音、识别或短暂通知 */
+    activity: "recording" | "recognizing" | "notice";
     /** 最新归一化音频电平（0..1），仅录音态驱动流动波形 */
     level?: number;
     /** 不透明窗口模式：Linux 无合成器透明回退，容器为铺满窗口的矩形 */
@@ -67,6 +69,8 @@
     border?: boolean;
     /** 识别场景：文本识别或指令匹配，决定识别态文案 */
     recognizingKind?: IndicatorRecognitionKind;
+    /** 通知态文案内容（如快捷收录的实际新增词条） */
+    notice?: string;
   } = $props();
 
   /** 夹紧并过滤异常电平值，保证波形高度稳定渲染 */
@@ -173,6 +177,16 @@
           style:opacity={bar?.opacity.toFixed(3) ?? 0.45}
         ></span>
       {/each}
+    </span>
+  {:else if activity === "notice"}
+    <span
+      class="flex size-[18px] shrink-0 items-center justify-center rounded-full bg-hud-signal/15 text-hud-signal"
+      aria-hidden="true"
+    >
+      <CheckIcon class="size-3" strokeWidth={3} />
+    </span>
+    <span class="min-w-0 flex-1 truncate text-[13px] leading-none font-medium">
+      {m.indicator_quick_lexicon_added({ text: notice })}
     </span>
   {:else}
     <span

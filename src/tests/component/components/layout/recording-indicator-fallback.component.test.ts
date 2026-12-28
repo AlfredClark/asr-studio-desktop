@@ -61,6 +61,7 @@ function snapshot(partial: Partial<IndicatorSnapshot> = {}): IndicatorSnapshot {
     theme: "dark",
     border: true,
     recognizing_kind: "text",
+    notice: null,
     enabled: true,
     ...partial,
   };

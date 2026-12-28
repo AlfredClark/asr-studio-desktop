@@ -81,6 +81,16 @@ describe("录音指示胶囊", () => {
     expect(screen.getByText("Recognizing directive…")).not.toBeNull();
   });
 
+  it("通知态显示收录结果文案，不渲染波形与识别动画", () => {
+    const { container } = render(Component, {
+      props: { activity: "notice", notice: "成长、权力" },
+    });
+
+    expect(screen.getByText("Collected: 成长、权力")).not.toBeNull();
+    expect(container.querySelectorAll("[data-wave-bar]").length).toBe(0);
+    expect(container.querySelectorAll("[data-recognizing-dot]").length).toBe(0);
+  });
+
   it("浮窗配色、不透明度与圆角形态按设置渲染", () => {
     render(Component, {
       props: {

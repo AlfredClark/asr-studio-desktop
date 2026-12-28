@@ -75,6 +75,8 @@ const defaults: Config_Serialize = {
   shortcut_quick_lexicon: "",
   shortcut_directive: "",
   quick_lexicon_group: "global",
+  show_quick_lexicon_notice: true,
+  quick_lexicon_notice_duration_ms: 2000,
   asr_language: "chinese",
   service_mode: "internal",
   service_server_path: "",

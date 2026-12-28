@@ -6,8 +6,8 @@
 //! layer-shell 且系统库可用时原生显示，否则与移动端一起降级为主窗口内指示与托盘状态；
 //! macOS 全屏 Spaces 不显示悬浮窗属已知限制。
 
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -33,6 +33,8 @@ const MIN_SHOW: Duration = Duration::from_millis(300);
 const HIDE_GRACE: Duration = Duration::from_millis(350);
 /// 首次展示前等待悬浮页就绪的最长时间
 const READY_TIMEOUT: Duration = Duration::from_millis(500);
+/// 通知正文最大字符数：超出截断并加省略号，避免大文本在快照轮询中反复传输
+const NOTICE_TEXT_MAX_CHARS: usize = 120;
 
 /// 指示活动状态：落盘/快照使用 `snake_case`
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, Type)]
@@ -45,6 +47,8 @@ pub enum IndicatorActivity {
     Recording,
     /// 正在识别/转写
     Recognizing,
+    /// 短暂通知（如快捷收录结果）
+    Notice,
 }
 
 impl IndicatorActivity {
@@ -54,6 +58,7 @@ impl IndicatorActivity {
             Self::Idle => 0,
             Self::Recording => 1,
             Self::Recognizing => 2,
+            Self::Notice => 3,
         }
     }
 
@@ -62,6 +67,7 @@ impl IndicatorActivity {
         match value {
             1 => Self::Recording,
             2 => Self::Recognizing,
+            3 => Self::Notice,
             _ => Self::Idle,
         }
     }
@@ -122,6 +128,8 @@ pub struct IndicatorSnapshot {
     pub border: bool,
     /// 当前识别态对应场景（文本 / 指令），仅识别态生效
     pub recognizing_kind: IndicatorRecognitionKind,
+    /// 当前通知文案（仅通知态有值）
+    pub notice: Option<String>,
     /// 录制指示配置开关是否开启
     pub enabled: bool,
 }
@@ -134,6 +142,80 @@ static SERVICE_ACTIVE: AtomicBool = AtomicBool::new(false);
 static OVERLAY_AVAILABLE: AtomicBool = AtomicBool::new(false);
 static OVERLAY_READY: AtomicBool = AtomicBool::new(false);
 static WORKER_STARTED: OnceLock<()> = OnceLock::new();
+
+/// 短暂通知状态：文案与过期时间；过期后保留文案直到浮窗完成隐藏
+struct NoticeState {
+    text: String,
+    expires_at: Instant,
+}
+
+static NOTICE_STATE: Mutex<Option<NoticeState>> = Mutex::new(None);
+
+/// 通知状态锁：毒化时恢复内部值，避免单次 panic 使通知永久失效
+fn notice_state() -> std::sync::MutexGuard<'static, Option<NoticeState>> {
+    NOTICE_STATE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// 清空通知文案与过期状态
+fn clear_notice() {
+    *notice_state() = None;
+}
+
+/// 读取当前通知文案副本
+fn current_notice_text() -> Option<String> {
+    notice_state().as_ref().map(|notice| notice.text.clone())
+}
+
+/// 截断通知文本：去首尾空白，超长按字符边界截断并追加省略号
+fn truncate_notice_text(text: &str) -> String {
+    let trimmed = text.trim();
+    if trimmed.chars().count() <= NOTICE_TEXT_MAX_CHARS {
+        return trimmed.to_owned();
+    }
+    let mut out: String = trimmed.chars().take(NOTICE_TEXT_MAX_CHARS - 1).collect();
+    out.push('…');
+    out
+}
+
+/// 快捷收录结果通知：仅在服务运行、提醒开关开启且当前空闲/通知态时生效；
+/// 录音或识别态不抢占、不排队，连续通知直接覆盖并重新计时。
+pub fn show_quick_lexicon_notice(text: &str) {
+    let text = truncate_notice_text(text);
+    if text.is_empty()
+        || !SERVICE_ACTIVE.load(Ordering::Relaxed)
+        || !config::show_quick_lexicon_notice_cached()
+    {
+        return;
+    }
+    let mut notice = notice_state();
+    let raw = IndicatorActivity::from_u8(RAW_ACTIVITY.load(Ordering::Relaxed));
+    if !matches!(raw, IndicatorActivity::Idle | IndicatorActivity::Notice) {
+        return;
+    }
+    let duration =
+        Duration::from_millis(u64::from(config::quick_lexicon_notice_duration_ms_cached()));
+    *notice = Some(NoticeState {
+        text,
+        expires_at: Instant::now() + duration,
+    });
+    set_raw_activity(IndicatorActivity::Notice);
+    drop(notice);
+}
+
+/// 到期或提醒开关关闭时结束后台通知态；文案保留到 worker 隐藏会话时再清理
+fn expire_notice_if_due(now: Instant) {
+    let notice = notice_state();
+    let raw = IndicatorActivity::from_u8(RAW_ACTIVITY.load(Ordering::Relaxed));
+    let should_expire = raw == IndicatorActivity::Notice
+        && (notice.as_ref().is_none_or(|state| now >= state.expires_at)
+            || !config::show_quick_lexicon_notice_cached());
+    if should_expire {
+        set_raw_activity(IndicatorActivity::Idle);
+    }
+    drop(notice);
+}
 
 /// 规则化电平：非有限值回落 0，并夹到 0..1
 const fn normalize_level(level: f32) -> f32 {
@@ -161,14 +243,18 @@ fn set_raw_activity(activity: IndicatorActivity) {
 
 /// 重置活动状态与电平（活动结束/服务停止）
 fn reset_activity() {
+    *notice_state() = None;
     set_raw_activity(IndicatorActivity::Idle);
     LEVEL_BITS.store(0, Ordering::Relaxed);
 }
 
-/// 开始录音钩子：进入 `Recording` 并清空旧电平
+/// 开始录音钩子：进入 `Recording`、清空旧电平与未完成通知
 pub fn on_recording_started() {
+    let mut notice = notice_state();
+    *notice = None;
     LEVEL_BITS.store(0, Ordering::Relaxed);
     set_raw_activity(IndicatorActivity::Recording);
+    drop(notice);
 }
 
 /// 停止录音钩子：仅从 `Recording` 回到 `Idle`（不误清识别态）
@@ -181,10 +267,13 @@ pub fn on_recording_stopped() {
     }
 }
 
-/// 识别开始
+/// 识别开始：清除未完成通知并进入识别态
 fn on_recognizing_started(kind: IndicatorRecognitionKind) {
+    let mut notice = notice_state();
+    *notice = None;
     RECOGNIZING_KIND.store(kind.as_u8(), Ordering::Relaxed);
     set_raw_activity(IndicatorActivity::Recognizing);
+    drop(notice);
 }
 
 /// 识别结束：仅从 `Recognizing` 回到 `Idle`
@@ -238,10 +327,11 @@ pub fn mark_overlay_ready() {
     OVERLAY_READY.store(true, Ordering::Relaxed);
 }
 
-/// 读取当前快照（纯原子读，无锁）
+/// 读取当前快照（原子状态 + 通知短锁）
 pub fn snapshot() -> IndicatorSnapshot {
+    let activity = IndicatorActivity::from_u8(DISPLAY_ACTIVITY.load(Ordering::Relaxed));
     IndicatorSnapshot {
-        activity: IndicatorActivity::from_u8(DISPLAY_ACTIVITY.load(Ordering::Relaxed)),
+        activity,
         level: current_level(),
         overlay_available: OVERLAY_AVAILABLE.load(Ordering::Relaxed),
         opaque: opaque_surface(),
@@ -253,6 +343,11 @@ pub fn snapshot() -> IndicatorSnapshot {
         recognizing_kind: IndicatorRecognitionKind::from_u8(
             RECOGNIZING_KIND.load(Ordering::Relaxed),
         ),
+        notice: if activity == IndicatorActivity::Notice {
+            current_notice_text()
+        } else {
+            None
+        },
         enabled: config::show_recording_indicator_cached(),
     }
 }
@@ -373,7 +468,8 @@ impl WorkerState {
     }
 
     /// 清空当前会话的展示状态（窗口销毁或活动结束时）
-    const fn clear_session(&mut self) {
+    fn clear_session(&mut self) {
+        clear_notice();
         self.presented = false;
         self.last_non_idle = IndicatorActivity::Idle;
         self.shown_at = None;
@@ -382,15 +478,40 @@ impl WorkerState {
     }
 }
 
+/// 按两个独立开关过滤原始活动：录音/识别跟随录音浮窗开关，通知跟随收录提醒开关
+const fn effective_activity(
+    raw: IndicatorActivity,
+    recording_enabled: bool,
+    notice_enabled: bool,
+) -> IndicatorActivity {
+    match raw {
+        IndicatorActivity::Recording | IndicatorActivity::Recognizing if recording_enabled => raw,
+        IndicatorActivity::Notice if notice_enabled => raw,
+        _ => IndicatorActivity::Idle,
+    }
+}
+
+/// 是否为需要点亮托盘录制态的活动（通知不切换托盘录制态）
+const fn is_recording_activity(activity: IndicatorActivity) -> bool {
+    matches!(
+        activity,
+        IndicatorActivity::Recording | IndicatorActivity::Recognizing
+    )
+}
+
 /// 后台 worker：按 50ms tick 驱动窗口显隐、定位与托盘状态
 fn worker_loop(app: &tauri::AppHandle) {
     let mut state = WorkerState::new();
     loop {
         std::thread::sleep(WORKER_TICK);
         let now = Instant::now();
+        expire_notice_if_due(now);
         let service_active = SERVICE_ACTIVE.load(Ordering::Relaxed);
-        let enabled = config::show_recording_indicator_cached();
+        let recording_enabled = config::show_recording_indicator_cached();
+        let notice_enabled = config::show_quick_lexicon_notice_cached();
+        let overlay_enabled = recording_enabled || notice_enabled;
         let raw = IndicatorActivity::from_u8(RAW_ACTIVITY.load(Ordering::Relaxed));
+        let effective_raw = effective_activity(raw, recording_enabled, notice_enabled);
 
         if !service_active {
             teardown_window(app, &mut state);
@@ -401,7 +522,7 @@ fn worker_loop(app: &tauri::AppHandle) {
         }
 
         let supported = overlay_supported();
-        if supported && enabled && state.window.is_none() && !state.create_failed {
+        if supported && overlay_enabled && state.window.is_none() && !state.create_failed {
             match create_overlay(app) {
                 Ok(window) => {
                     state.window = Some(window);
@@ -416,27 +537,27 @@ fn worker_loop(app: &tauri::AppHandle) {
             }
         }
 
-        let overlay_window_ready = supported && enabled && state.window.is_some();
+        let overlay_window_ready = supported && overlay_enabled && state.window.is_some();
         set_overlay_available(overlay_window_ready);
 
-        if raw != IndicatorActivity::Idle {
+        if effective_raw != IndicatorActivity::Idle {
             state.last_active_at = now;
-            state.last_non_idle = raw;
+            state.last_non_idle = effective_raw;
         }
 
         if !overlay_window_ready {
-            // 降级平台 / 关闭开关 / 创建失败：以原始状态供主窗口兜底与诊断使用
+            // 降级平台 / 双开关关闭 / 创建失败：以生效状态供主窗口兜底与诊断使用
             if state.presented {
                 hide_window(state.window.as_ref());
                 state.clear_session();
             }
-            DISPLAY_ACTIVITY.store(raw.as_u8(), Ordering::Relaxed);
-            sync_tray(app, &mut state, enabled && raw != IndicatorActivity::Idle);
+            DISPLAY_ACTIVITY.store(effective_raw.as_u8(), Ordering::Relaxed);
+            sync_tray(app, &mut state, is_recording_activity(effective_raw));
             continue;
         }
 
-        if raw != IndicatorActivity::Idle {
-            DISPLAY_ACTIVITY.store(raw.as_u8(), Ordering::Relaxed);
+        if effective_raw != IndicatorActivity::Idle {
+            DISPLAY_ACTIVITY.store(effective_raw.as_u8(), Ordering::Relaxed);
             if !state.presented {
                 if state.pending_show_since.is_none() {
                     state.pending_show_since = Some(now);
@@ -449,15 +570,18 @@ fn worker_loop(app: &tauri::AppHandle) {
                     show_session(app, &mut state, now);
                 }
             }
-            sync_tray(app, &mut state, true);
+            // 托盘录制态只跟随录音/识别，不跟随收录提醒
+            sync_tray(app, &mut state, is_recording_activity(effective_raw));
             continue;
         }
 
-        // 原始活动空闲
+        // 生效活动空闲
         if state.presented {
             let display = state.last_non_idle;
             DISPLAY_ACTIVITY.store(display.as_u8(), Ordering::Relaxed);
-            let within_grace = now.duration_since(state.last_active_at) < HIDE_GRACE;
+            // 通知按配置时长准时隐藏，不套用录音→识别的衔接宽限期
+            let within_grace = display != IndicatorActivity::Notice
+                && now.duration_since(state.last_active_at) < HIDE_GRACE;
             let min_elapsed = state
                 .shown_at
                 .is_none_or(|shown| now.duration_since(shown) >= MIN_SHOW);
@@ -467,7 +591,7 @@ fn worker_loop(app: &tauri::AppHandle) {
                 DISPLAY_ACTIVITY.store(IndicatorActivity::Idle.as_u8(), Ordering::Relaxed);
                 sync_tray(app, &mut state, false);
             } else {
-                sync_tray(app, &mut state, true);
+                sync_tray(app, &mut state, is_recording_activity(display));
             }
         } else {
             state.pending_show_since = None;
@@ -765,6 +889,7 @@ mod tests {
             IndicatorActivity::Idle,
             IndicatorActivity::Recording,
             IndicatorActivity::Recognizing,
+            IndicatorActivity::Notice,
         ] {
             assert_eq!(IndicatorActivity::from_u8(activity.as_u8()), activity);
         }
@@ -773,6 +898,48 @@ mod tests {
             IndicatorActivity::Idle,
             "未知值回落空闲"
         );
+    }
+
+    #[test]
+    fn effective_activity_respects_independent_switches() {
+        assert_eq!(
+            effective_activity(IndicatorActivity::Recording, false, true),
+            IndicatorActivity::Idle
+        );
+        assert_eq!(
+            effective_activity(IndicatorActivity::Recognizing, false, true),
+            IndicatorActivity::Idle
+        );
+        assert_eq!(
+            effective_activity(IndicatorActivity::Notice, true, false),
+            IndicatorActivity::Idle
+        );
+        assert_eq!(
+            effective_activity(IndicatorActivity::Notice, false, true),
+            IndicatorActivity::Notice
+        );
+        assert_eq!(
+            effective_activity(IndicatorActivity::Recording, true, false),
+            IndicatorActivity::Recording
+        );
+        assert_eq!(
+            effective_activity(IndicatorActivity::Notice, true, true),
+            IndicatorActivity::Notice
+        );
+        assert!(is_recording_activity(IndicatorActivity::Recording));
+        assert!(is_recording_activity(IndicatorActivity::Recognizing));
+        assert!(!is_recording_activity(IndicatorActivity::Notice));
+    }
+
+    #[test]
+    fn notice_text_truncates_on_char_boundary() {
+        assert_eq!(truncate_notice_text("  已收录：成长  "), "已收录：成长");
+        let exact = "字".repeat(NOTICE_TEXT_MAX_CHARS);
+        assert_eq!(truncate_notice_text(&exact), exact);
+        let long = "字".repeat(NOTICE_TEXT_MAX_CHARS + 12);
+        let clamped = truncate_notice_text(&long);
+        assert_eq!(clamped.chars().count(), NOTICE_TEXT_MAX_CHARS);
+        assert!(clamped.ends_with('…'));
     }
 
     #[test]

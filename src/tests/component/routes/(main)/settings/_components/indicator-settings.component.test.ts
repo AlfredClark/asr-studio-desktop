@@ -36,6 +36,8 @@ const toastMocks = vi.hoisted(() => ({
 const configStateMock = vi.hoisted(() => ({
   value: {
     show_recording_indicator: true,
+    show_quick_lexicon_notice: true,
+    quick_lexicon_notice_duration_ms: 2000,
     indicator_position: "bottom",
     indicator_margin: 64,
     indicator_accent: "signal_red",
@@ -69,6 +71,8 @@ beforeEach(() => {
   vi.clearAllMocks();
   configStateMock.value = {
     show_recording_indicator: true,
+    show_quick_lexicon_notice: true,
+    quick_lexicon_notice_duration_ms: 2000,
     indicator_position: "bottom",
     indicator_margin: 64,
     indicator_accent: "signal_red",
@@ -81,6 +85,8 @@ beforeEach(() => {
   updateConfigMock.mockImplementation(
     async (patch: {
       show_recording_indicator?: boolean;
+      show_quick_lexicon_notice?: boolean;
+      quick_lexicon_notice_duration_ms?: number;
       indicator_position?: IndicatorPosition;
       indicator_margin?: number;
       indicator_accent?: IndicatorAccent;
@@ -109,11 +115,20 @@ describe("浮窗设置分组", () => {
     await user.click(document.querySelector(`[data-value="${value}"]`) as HTMLElement);
   }
 
-  it("录音指示开关与全部二级项渲染，关闭时隐藏二级项", () => {
+  it("两个开关相互独立，任一开启时显示样式项，均关闭时只显示开关", () => {
     render(Component);
 
     expect(screen.getByText("Indicator settings")).not.toBeNull();
-    expect(screen.getByRole("switch", { name: "Recording overlay" })).not.toBeNull();
+    const recordingSwitch = screen.getByRole("switch", {
+      name: "Recording overlay",
+    }) as HTMLButtonElement;
+    const noticeSwitch = screen.getByRole("switch", {
+      name: "Collection notice",
+    }) as HTMLButtonElement;
+    expect(recordingSwitch.disabled).toBe(false);
+    expect(noticeSwitch.disabled).toBe(false);
+    expect(screen.getByRole("slider", { name: "Notice duration" })).not.toBeNull();
+    expect(screen.getByText("2 s")).not.toBeNull();
     expect(screen.getByRole("combobox", { name: "Indicator position" })).not.toBeNull();
     expect(screen.getByRole("slider", { name: "Indicator spacing" })).not.toBeNull();
     expect(screen.getByText("64 px")).not.toBeNull();
@@ -126,7 +141,35 @@ describe("浮窗设置分组", () => {
 
     cleanup();
     configStateMock.value.show_recording_indicator = false;
+    configStateMock.value.show_quick_lexicon_notice = true;
     render(Component);
+    expect(
+      (screen.getByRole("switch", { name: "Collection notice" }) as HTMLButtonElement).disabled,
+    ).toBe(false);
+    expect(screen.getByRole("slider", { name: "Notice duration" })).not.toBeNull();
+    expect(screen.getByRole("combobox", { name: "Indicator position" })).not.toBeNull();
+
+    cleanup();
+    configStateMock.value.show_recording_indicator = true;
+    configStateMock.value.show_quick_lexicon_notice = false;
+    render(Component);
+    expect(
+      (screen.getByRole("switch", { name: "Recording overlay" }) as HTMLButtonElement).disabled,
+    ).toBe(false);
+    expect(screen.queryByRole("slider", { name: "Notice duration" })).toBeNull();
+    expect(screen.getByRole("combobox", { name: "Indicator position" })).not.toBeNull();
+
+    cleanup();
+    configStateMock.value.show_recording_indicator = false;
+    configStateMock.value.show_quick_lexicon_notice = false;
+    render(Component);
+    expect(
+      (screen.getByRole("switch", { name: "Recording overlay" }) as HTMLButtonElement).disabled,
+    ).toBe(false);
+    expect(
+      (screen.getByRole("switch", { name: "Collection notice" }) as HTMLButtonElement).disabled,
+    ).toBe(false);
+    expect(screen.queryByRole("slider", { name: "Notice duration" })).toBeNull();
     expect(screen.queryByRole("combobox", { name: "Indicator position" })).toBeNull();
     expect(screen.queryByRole("slider", { name: "Indicator spacing" })).toBeNull();
     expect(screen.queryByRole("combobox", { name: "Accent color" })).toBeNull();
@@ -134,6 +177,26 @@ describe("浮窗设置分组", () => {
     expect(screen.queryByRole("combobox", { name: "Corner shape" })).toBeNull();
     expect(screen.queryByRole("combobox", { name: "Indicator theme" })).toBeNull();
     expect(screen.queryByRole("switch", { name: "Indicator border" })).toBeNull();
+  });
+
+  it("提醒时长滑块范围、步长与默认读数正确，松手落盘毫秒值", async () => {
+    const user = userEvent.setup();
+    render(Component);
+
+    const slider = screen.getByRole("slider", { name: "Notice duration" });
+    expect(slider.getAttribute("aria-valuemin")).toBe("1");
+    expect(slider.getAttribute("aria-valuemax")).toBe("3");
+    expect(slider.getAttribute("aria-valuenow")).toBe("2");
+    expect(screen.getByText("2 s")).not.toBeNull();
+    (slider as HTMLElement).focus();
+    await user.keyboard("{ArrowRight}");
+
+    await vi.waitFor(() => {
+      expect(updateConfigMock).toHaveBeenCalledWith({ quick_lexicon_notice_duration_ms: 2500 });
+    });
+    await vi.waitFor(() => {
+      expect(toastMocks.success).toHaveBeenCalledWith("Collection notice updated");
+    });
   });
 
   it("关闭录音指示开关经命令落盘并提示成功", async () => {
@@ -145,6 +208,19 @@ describe("浮窗设置分组", () => {
     expect(updateConfigMock).toHaveBeenCalledWith({ show_recording_indicator: false });
     await vi.waitFor(() => {
       expect(toastMocks.success).toHaveBeenCalledWith("Indicator settings updated");
+    });
+    expect(toastMocks.error).not.toHaveBeenCalled();
+  });
+
+  it("关闭收录提醒开关经命令落盘并提示成功", async () => {
+    const user = userEvent.setup();
+    render(Component);
+
+    await user.click(screen.getByRole("switch", { name: "Collection notice" }));
+
+    expect(updateConfigMock).toHaveBeenCalledWith({ show_quick_lexicon_notice: false });
+    await vi.waitFor(() => {
+      expect(toastMocks.success).toHaveBeenCalledWith("Collection notice updated");
     });
     expect(toastMocks.error).not.toHaveBeenCalled();
   });

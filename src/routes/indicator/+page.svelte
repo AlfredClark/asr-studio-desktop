@@ -70,6 +70,7 @@
       {theme}
       {border}
       {recognizingKind}
+      notice={snapshot?.notice ?? ""}
       shadow={false}
     />
   {/if}

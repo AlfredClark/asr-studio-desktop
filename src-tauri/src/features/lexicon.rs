@@ -1130,12 +1130,14 @@ pub fn move_entries(
 }
 
 /// 快捷词库的落盘统计：实际写入数 + 跳过数（重复 / 空拼音 / 空 token）
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct QuickLexiconSummary {
     /// 成功写入目标分组的词条数
     pub added: u32,
     /// 跳过数（目标组重复、本批重复、拼音为空）
     pub skipped: u32,
+    /// 本次实际新增的词条文本（用于浮窗收录提醒，不返回原始选中文本）
+    pub added_texts: Vec<String>,
 }
 
 /// 发复制键前的等待：全局快捷键在按下瞬间触发，用户手指大概率还按着组合键；
@@ -1189,6 +1191,7 @@ fn quick_add_text_in(
     let zero = QuickLexiconSummary {
         added: 0,
         skipped: 0,
+        added_texts: Vec::new(),
     };
     if text.contains(['\n', '\r']) {
         return zero;
@@ -1225,6 +1228,7 @@ fn quick_add_text_in(
             enabled: true,
         });
         summary.added = summary.added.saturating_add(1);
+        summary.added_texts.push(token.to_owned());
     }
     summary
 }
@@ -1239,6 +1243,7 @@ pub fn quick_add_entries(
         return Ok(QuickLexiconSummary {
             added: 0,
             skipped: 0,
+            added_texts: Vec::new(),
         });
     }
     crate::cores::lexicon::modify(app, |data| {
@@ -1247,16 +1252,23 @@ pub fn quick_add_entries(
 }
 
 /// 快捷词库一键添加：抓取当前选中文本并写入配置的目标分组；
-/// 无选中、多行、全部跳过一律返回零值（调用方静默返回，不提示）
+/// 无选中、多行、全部跳过一律返回零值（调用方静默返回，不提示）；
+/// 实际新增时尝试通过浮窗显示收录结果，提醒开关与当前活动态由 indicator 统一把关
 pub fn quick_add_selection(app: &tauri::AppHandle) -> anyhow::Result<QuickLexiconSummary> {
     let Some(text) = capture_selected_text(app) else {
         return Ok(QuickLexiconSummary {
             added: 0,
             skipped: 0,
+            added_texts: Vec::new(),
         });
     };
     let target = crate::cores::config::load_quick_lexicon_group(app);
-    quick_add_entries(app, &text, &target)
+    let summary = quick_add_entries(app, &text, &target)?;
+    if summary.added > 0 {
+        let notice = summary.added_texts.join("、");
+        crate::features::indicator::show_quick_lexicon_notice(&notice);
+    }
+    Ok(summary)
 }
 
 /// 分组导出文件标识：导入时校验，不符直接拒绝
@@ -2178,7 +2190,8 @@ mod tests {
             summary,
             QuickLexiconSummary {
                 added: 1,
-                skipped: 1
+                skipped: 1,
+                added_texts: vec![String::from("成长")],
             }
         );
         // "在" 已在 life 组，跳过；"成长" 新写入
@@ -2203,21 +2216,24 @@ mod tests {
             quick_add_text_in(&mut data, "权力\n成长", "life"),
             QuickLexiconSummary {
                 added: 0,
-                skipped: 0
+                skipped: 0,
+                added_texts: Vec::new(),
             }
         );
         assert_eq!(
             quick_add_text_in(&mut data, "权力\r\n成长", "life"),
             QuickLexiconSummary {
                 added: 0,
-                skipped: 0
+                skipped: 0,
+                added_texts: Vec::new(),
             }
         );
         assert_eq!(
             quick_add_text_in(&mut data, "   ", "life"),
             QuickLexiconSummary {
                 added: 0,
-                skipped: 0
+                skipped: 0,
+                added_texts: Vec::new(),
             }
         );
         assert_eq!(data.entries.len(), 3);
@@ -2232,7 +2248,8 @@ mod tests {
             summary,
             QuickLexiconSummary {
                 added: 1,
-                skipped: 1
+                skipped: 1,
+                added_texts: vec![String::from("在")],
             }
         );
         assert!(
@@ -2251,7 +2268,8 @@ mod tests {
             summary,
             QuickLexiconSummary {
                 added: 1,
-                skipped: 1
+                skipped: 1,
+                added_texts: vec![String::from("成长")],
             }
         );
         assert_eq!(
@@ -2260,6 +2278,18 @@ mod tests {
                 .filter(|e| e.group_id == "life" && e.text == "成长")
                 .count(),
             1
+        );
+    }
+
+    #[test]
+    fn quick_add_records_added_texts_in_input_order() {
+        let mut data = work_life_data();
+        let summary = quick_add_text_in(&mut data, "权力 成长 权力", "life");
+        assert_eq!(summary.added, 2);
+        assert_eq!(summary.skipped, 1);
+        assert_eq!(
+            summary.added_texts,
+            vec![String::from("权力"), String::from("成长")]
         );
     }
 }
