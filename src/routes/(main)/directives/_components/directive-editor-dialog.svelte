@@ -3,13 +3,8 @@
   // 新建分三步走完，编辑单页展开直接保存（保存前复核逻辑共用）。
   // 触发词 → 操作（按键序列或插入文本）→ 确认：拼音自动建议照抄词条编辑器；
   // 校验全部内联，保存前复核并跳回出错步骤。
-  import { Badge } from "#components/shadcn-svelte/badge";
   import { Button } from "#components/shadcn-svelte/button";
-  import { Input } from "#components/shadcn-svelte/input";
   import { ScrollArea } from "#components/shadcn-svelte/scroll-area";
-  import { Switch } from "#components/shadcn-svelte/switch";
-  import { Textarea } from "#components/shadcn-svelte/textarea";
-  import XIcon from "@lucide/svelte/icons/x";
   import {
     Dialog,
     DialogContent,
@@ -18,12 +13,10 @@
     DialogHeader,
     DialogTitle,
   } from "#components/shadcn-svelte/dialog";
+  import type { DirectiveAction } from "#libs/commands/types";
   import type { Directive } from "#libs/commands/types";
-  import { isKeyHeld, keyLabel, unclosedKeys } from "#libs/directives/key-registry";
+  import { isKeyHeld, unclosedKeys } from "#libs/directives/key-registry";
   import {
-    DIRECTIVE_INTERVAL_MAX,
-    DIRECTIVE_INTERVAL_MIN,
-    DIRECTIVE_TOLERANCE_MAX,
     areActionsBalanced,
     createDirective,
     directiveState,
@@ -33,15 +26,14 @@
     updateDirective,
   } from "#libs/hooks/directives.svelte";
   import { m } from "#libs/i18n/paraglide/messages";
-  import type { DirectiveAction } from "#libs/commands/types";
-  import KeyboardRecorder from "./keyboard-recorder.svelte";
-  import DirectiveDemo from "./directive-demo.svelte";
+  import type { DirectiveEditorErrors, OperationKind } from "./directive-editor-form";
+  import { parseIntervalMs, parseTolerance } from "./directive-editor-form";
+  import DirectiveEditorOperationStep from "./directive-editor-operation-step.svelte";
+  import DirectiveEditorReviewStep from "./directive-editor-review-step.svelte";
+  import DirectiveEditorTriggerStep from "./directive-editor-trigger-step.svelte";
 
   /** 弹窗开关（父组件双向绑定）与编辑目标（空即新建） */
   let { open = $bindable(false), editing }: { open: boolean; editing: Directive | null } = $props();
-
-  /** 操作类型：按键序列或插入文本；切换时保留两边草稿 */
-  type OperationKind = "keys" | "text";
 
   /** 当前步骤：新建模式 1 触发词 → 2 操作 → 3 确认；编辑模式单页展开，停用 */
   let step = $state(1);
@@ -67,7 +59,7 @@
   let saving = $state(false);
 
   /** 内联校验错误：下一步/保存时设置，编辑对应字段即清除 */
-  let errors = $state<{ name?: string; trigger?: string; balance?: string; text?: string }>({});
+  let errors = $state<DirectiveEditorErrors>({});
 
   $effect(() => {
     if (open) {
@@ -137,21 +129,6 @@
     return pinyin;
   }
 
-  /** 解析落盘用间隔：非法钳到后端同口径 */
-  function parseIntervalMs(): number {
-    const parsed = Number.parseInt(draftInterval, 10);
-    if (Number.isNaN(parsed)) return DIRECTIVE_INTERVAL_MIN;
-    return Math.min(DIRECTIVE_INTERVAL_MAX, Math.max(DIRECTIVE_INTERVAL_MIN, parsed));
-  }
-
-  /** 解析落盘用容错：开关关即 0，非法钳到 1..上限 */
-  function parseTolerance(): number {
-    if (!draftFuzzy) return 0;
-    const parsed = Number.parseInt(draftTolerance, 10);
-    if (Number.isNaN(parsed)) return 1;
-    return Math.min(DIRECTIVE_TOLERANCE_MAX, Math.max(1, parsed));
-  }
-
   /** 点击键帽（点按模式）：按下↔松开交替，跨键可同时多按 */
   function handleKeyToggle(key: string): void {
     const direction = isKeyHeld(draftActions, key) ? "release" : "press";
@@ -198,7 +175,7 @@
 
   /** 第一步校验：非空 + 判重（去标点文本/拼音），失败留内联错误 */
   async function validateTrigger(): Promise<boolean> {
-    const next: typeof errors = {};
+    const next: DirectiveEditorErrors = {};
     if (draftName.trim() === "") next.name = m.directives_name_empty();
     // 纯标点触发词去标点后为空，运行时永不命中，与空输入同等拦截
     if (draftTrigger.trim() === "" || normalizeDirectiveText(draftTrigger) === "")
@@ -280,8 +257,8 @@
               triggerText: draftTrigger.trim(),
               triggerPinyin: pinyin === "" ? undefined : pinyin,
               enabled: draftEnabled,
-              intervalMs: parseIntervalMs(),
-              tolerance: parseTolerance(),
+              intervalMs: parseIntervalMs(draftInterval),
+              tolerance: parseTolerance(draftFuzzy, draftTolerance),
               actions,
               insertText: draftOperation === "text" ? draftInsertText : undefined,
             })
@@ -290,8 +267,8 @@
               triggerText: draftTrigger.trim(),
               triggerPinyin: pinyin === "" ? undefined : pinyin,
               enabled: draftEnabled,
-              intervalMs: parseIntervalMs(),
-              tolerance: parseTolerance(),
+              intervalMs: parseIntervalMs(draftInterval),
+              tolerance: parseTolerance(draftFuzzy, draftTolerance),
               actions,
               // 编辑保存总是携带操作载荷：空串清除文本，回到按键模式
               insertText: draftOperation === "text" ? draftInsertText : "",
@@ -352,304 +329,68 @@
     <ScrollArea class="min-h-0 flex-1 overflow-hidden">
       <div class={isEditing ? "flex flex-col gap-6 pr-1" : "pr-1"}>
         {#if isEditing || step === 1}
-          <div class="flex flex-col gap-3">
-            <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <label class="flex flex-col gap-1 text-sm">
-                <span class="font-medium">{m.directives_name()}</span>
-                <Input
-                  value={draftName}
-                  oninput={(event) => {
-                    draftName = event.currentTarget.value;
-                    errors = { ...errors, name: undefined };
-                  }}
-                  aria-invalid={errors.name != null}
-                />
-                {#if errors.name != null}
-                  <span class="text-xs text-destructive">{errors.name}</span>
-                {/if}
-              </label>
-              <div class="flex flex-col gap-1 text-sm">
-                <span class="font-medium">{m.directives_trigger_text()}</span>
-                <Input
-                  value={draftTrigger}
-                  oninput={(event) => {
-                    draftTrigger = event.currentTarget.value;
-                    errors = { ...errors, trigger: undefined };
-                  }}
-                  aria-label={m.directives_trigger_text()}
-                  aria-invalid={errors.trigger != null}
-                />
-                {#if errors.trigger != null}
-                  <span class="text-xs text-destructive">{errors.trigger}</span>
-                {/if}
-              </div>
-              <div class="flex flex-col gap-1 text-sm sm:col-span-2">
-                <span class="font-medium">{m.directives_trigger_pinyin()}</span>
-                <div class="flex items-center gap-2">
-                  <Input
-                    value={draftPinyin}
-                    oninput={(event) => {
-                      pinyinTouched = true;
-                      draftPinyin = event.currentTarget.value;
-                    }}
-                    class="min-w-0 flex-1"
-                    aria-label={m.directives_trigger_pinyin()}
-                  />
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onclick={() => void handleRegeneratePinyin()}
-                    disabled={saving || draftTrigger.trim() === ""}
-                  >
-                    {m.directives_regenerate_pinyin()}
-                  </Button>
-                </div>
-                <p class="text-xs text-muted-foreground">{m.pinyin_suggestion_hint()}</p>
-              </div>
-              <div class="flex flex-col gap-1 text-sm">
-                <span class="font-medium">{m.directives_interval()}</span>
-                <div class="flex items-center gap-2">
-                  <Input
-                    type="number"
-                    min={DIRECTIVE_INTERVAL_MIN}
-                    max={DIRECTIVE_INTERVAL_MAX}
-                    value={draftInterval}
-                    oninput={(event) => (draftInterval = event.currentTarget.value)}
-                    class="min-w-0 flex-1"
-                    aria-label={m.directives_interval()}
-                    disabled={draftOperation === "text"}
-                  />
-                  <label class="flex shrink-0 items-center gap-2 text-sm">
-                    <span class="font-medium">{m.directives_enabled_label()}</span>
-                    <Switch
-                      checked={draftEnabled}
-                      onCheckedChange={(checked) => (draftEnabled = checked)}
-                    />
-                  </label>
-                </div>
-                <p class="text-xs text-muted-foreground">{m.directives_interval_hint()}</p>
-              </div>
-              <div class="flex flex-col gap-1 text-sm">
-                <span class="font-medium">{m.directives_tolerance()}</span>
-                <div class="flex items-center gap-2">
-                  <Input
-                    type="number"
-                    min={1}
-                    max={DIRECTIVE_TOLERANCE_MAX}
-                    value={draftTolerance}
-                    oninput={(event) => (draftTolerance = event.currentTarget.value)}
-                    class="min-w-0 flex-1"
-                    aria-label={m.directives_tolerance()}
-                    disabled={!draftFuzzy}
-                  />
-                  <label class="flex shrink-0 items-center gap-2 text-sm">
-                    <span class="font-medium">{m.directives_enabled_label()}</span>
-                    <Switch
-                      checked={draftFuzzy}
-                      onCheckedChange={(checked) => (draftFuzzy = checked)}
-                    />
-                  </label>
-                </div>
-                <p class="text-xs text-muted-foreground">{m.directives_tolerance_hint()}</p>
-              </div>
-            </div>
-          </div>
+          <DirectiveEditorTriggerStep
+            name={draftName}
+            triggerText={draftTrigger}
+            pinyin={draftPinyin}
+            enabled={draftEnabled}
+            interval={draftInterval}
+            fuzzy={draftFuzzy}
+            tolerance={draftTolerance}
+            operation={draftOperation}
+            {saving}
+            {errors}
+            onNameInput={(value) => {
+              draftName = value;
+              errors = { ...errors, name: undefined };
+            }}
+            onTriggerInput={(value) => {
+              draftTrigger = value;
+              errors = { ...errors, trigger: undefined };
+            }}
+            onPinyinInput={(value) => {
+              pinyinTouched = true;
+              draftPinyin = value;
+            }}
+            onRegeneratePinyin={() => void handleRegeneratePinyin()}
+            onIntervalInput={(value) => (draftInterval = value)}
+            onEnabledChange={(checked) => (draftEnabled = checked)}
+            onToleranceInput={(value) => (draftTolerance = value)}
+            onFuzzyChange={(checked) => (draftFuzzy = checked)}
+          />
         {/if}
         {#if isEditing || step === 2}
-          <div class="flex flex-col gap-3">
-            <div class="flex flex-wrap items-center gap-2">
-              <div
-                class="flex shrink-0 items-center gap-1"
-                role="group"
-                aria-label={m.directives_operation_type()}
-              >
-                <Button
-                  variant={draftOperation === "keys" ? "default" : "outline"}
-                  size="sm"
-                  aria-pressed={draftOperation === "keys"}
-                  onclick={() => handleSelectOperation("keys")}
-                >
-                  {m.directives_operation_keys()}
-                </Button>
-                <Button
-                  variant={draftOperation === "text" ? "default" : "outline"}
-                  size="sm"
-                  aria-pressed={draftOperation === "text"}
-                  onclick={() => handleSelectOperation("text")}
-                >
-                  {m.directives_operation_text()}
-                </Button>
-              </div>
-              {#if draftOperation === "keys"}
-                <span class="min-w-0 flex-1 text-sm font-medium">
-                  {m.directives_actions()} ({draftActions.length}){#if unclosed.length > 0}<span
-                      class="font-normal text-muted-foreground"
-                    >
-                      · {m.directives_holding()}：{unclosed.map((key) => keyLabel(key)).join(", ")}
-                    </span>{/if}{#if errors.balance != null}<span
-                      class="font-normal text-destructive"
-                    >
-                      · {errors.balance}
-                    </span>{/if}
-                </span>
-                <div class="flex shrink-0 items-center gap-2">
-                  {#if unclosed.length > 0}
-                    <Button variant="outline" size="sm" onclick={handleAutoClose}>
-                      {m.directives_auto_close()}
-                    </Button>
-                  {/if}
-                  <div
-                    class="flex items-center gap-1"
-                    role="group"
-                    aria-label={m.directives_actions()}
-                  >
-                    <Button
-                      variant={recordMode === "hold" ? "default" : "outline"}
-                      size="sm"
-                      onclick={() => (recordMode = "hold")}
-                    >
-                      {m.directives_record_hold()}
-                    </Button>
-                    <Button
-                      variant={recordMode === "toggle" ? "default" : "outline"}
-                      size="sm"
-                      onclick={() => (recordMode = "toggle")}
-                    >
-                      {m.directives_record_toggle()}
-                    </Button>
-                  </div>
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    onclick={() => (draftActions = [])}
-                    disabled={draftActions.length === 0}
-                  >
-                    {m.directives_clear_actions()}
-                  </Button>
-                </div>
-              {/if}
-            </div>
-            {#if draftOperation === "keys"}
-              <div class="flex flex-col gap-1.5">
-                {#if draftActions.length === 0}
-                  <p class="text-sm text-muted-foreground">{m.directives_actions_empty()}</p>
-                {:else}
-                  <div class="flex flex-wrap items-center gap-1.5">
-                    {#each draftActions as action, index (index)}
-                      <span class="inline-flex items-center">
-                        <Badge
-                          variant={action.direction === "press" ? "default" : "secondary"}
-                          class="h-7"
-                        >
-                          {index + 1}. {keyLabel(action.key)}
-                          {action.direction === "press" ? "↓" : "↑"}
-                        </Badge>
-                        <Button
-                          variant="ghost"
-                          size="icon-xs"
-                          onclick={() => removeAction(index)}
-                          aria-label={m.directives_remove_action()}
-                          title={m.directives_remove_action()}
-                        >
-                          <XIcon />
-                        </Button>
-                      </span>
-                    {/each}
-                  </div>
-                {/if}
-                <div class="w-full overflow-x-auto overflow-y-hidden">
-                  <KeyboardRecorder
-                    actions={draftActions}
-                    mode={recordMode}
-                    onPress={handleKeyPress}
-                    onRelease={handleKeyRelease}
-                    onToggle={handleKeyToggle}
-                  />
-                </div>
-              </div>
-            {:else}
-              <div class="flex flex-col gap-1.5">
-                <label class="flex flex-col gap-1 text-sm">
-                  <span class="font-medium">{m.directives_insert_text()}</span>
-                  <Textarea
-                    value={draftInsertText}
-                    oninput={(event) => {
-                      draftInsertText = event.currentTarget.value;
-                      errors = { ...errors, text: undefined };
-                    }}
-                    rows={10}
-                    class="min-h-56 font-mono"
-                    aria-label={m.directives_insert_text()}
-                    aria-invalid={errors.text != null}
-                  />
-                  {#if errors.text != null}
-                    <span class="text-xs text-destructive">{errors.text}</span>
-                  {/if}
-                </label>
-                <p class="text-xs text-muted-foreground">{m.directives_insert_text_hint()}</p>
-              </div>
-            {/if}
-          </div>
+          <DirectiveEditorOperationStep
+            operation={draftOperation}
+            actions={draftActions}
+            insertText={draftInsertText}
+            {recordMode}
+            {errors}
+            {unclosed}
+            onSelectOperation={handleSelectOperation}
+            onRecordModeChange={(mode) => (recordMode = mode)}
+            onClearActions={() => (draftActions = [])}
+            onKeyToggle={handleKeyToggle}
+            onKeyPress={handleKeyPress}
+            onKeyRelease={handleKeyRelease}
+            onRemoveAction={removeAction}
+            onAutoClose={handleAutoClose}
+            onInsertTextInput={(value) => {
+              draftInsertText = value;
+              errors = { ...errors, text: undefined };
+            }}
+          />
         {/if}
         {#if !isEditing && step === 3}
-          <div class="flex flex-col gap-3">
-            <dl class="grid shrink-0 grid-cols-2 gap-2 text-sm">
-              <div class="flex min-w-0 gap-2">
-                <dt class="shrink-0 font-medium">{m.directives_directive_name()}</dt>
-                <dd class="min-w-0 flex-1 truncate">{draftName.trim()}</dd>
-              </div>
-              <div class="flex min-w-0 gap-2">
-                <dt class="shrink-0 font-medium">{m.directives_trigger_text()}</dt>
-                <dd class="min-w-0 flex-1 truncate">{draftTrigger.trim()}</dd>
-              </div>
-              <div class="flex min-w-0 gap-2">
-                <dt class="shrink-0 font-medium">{m.directives_trigger_pinyin_label()}</dt>
-                <dd class="min-w-0 flex-1 truncate text-muted-foreground">{draftPinyin}</dd>
-              </div>
-              <div class="flex min-w-0 gap-2">
-                <dt class="shrink-0 font-medium">{m.directives_operation_type()}</dt>
-                <dd class="min-w-0 flex-1 truncate">
-                  {draftOperation === "text"
-                    ? m.directives_operation_text()
-                    : m.directives_operation_keys()}
-                </dd>
-              </div>
-              {#if draftOperation === "keys"}
-                <div class="flex min-w-0 gap-2">
-                  <dt class="shrink-0 font-medium">{m.directives_interval_label()}</dt>
-                  <dd class="shrink-0 tabular-nums">{parseIntervalMs()} ms</dd>
-                </div>
-              {/if}
-            </dl>
-            {#if draftOperation === "text"}
-              <div class="flex flex-col gap-1.5">
-                <p class="text-sm font-medium">{m.directives_text_preview()}</p>
-                <pre
-                  class="max-h-64 overflow-auto rounded-md border bg-muted/40 p-3 font-mono text-sm break-words whitespace-pre-wrap">{draftInsertText}</pre>
-              </div>
-            {:else}
-              <div class="flex flex-col gap-1.5">
-                <p class="text-sm font-medium">
-                  {m.directives_actions()} ({draftActions.length})
-                </p>
-                <div class="flex flex-wrap gap-1.5">
-                  {#each draftActions as action, index (index)}
-                    <Badge
-                      variant={action.direction === "press" ? "default" : "secondary"}
-                      class="h-7"
-                    >
-                      {index + 1}. {keyLabel(action.key)}
-                      {action.direction === "press" ? "↓" : "↑"}
-                    </Badge>
-                  {/each}
-                </div>
-              </div>
-              <div class="flex flex-col gap-1.5">
-                <p class="text-sm font-medium">{m.directives_demo_title()}</p>
-                <DirectiveDemo actions={draftActions} intervalMs={parseIntervalMs()} />
-              </div>
-            {/if}
-          </div>
+          <DirectiveEditorReviewStep
+            name={draftName}
+            triggerText={draftTrigger}
+            pinyin={draftPinyin}
+            operation={draftOperation}
+            intervalMs={parseIntervalMs(draftInterval)}
+            actions={draftActions}
+            insertText={draftInsertText}
+          />
         {/if}
       </div>
     </ScrollArea>

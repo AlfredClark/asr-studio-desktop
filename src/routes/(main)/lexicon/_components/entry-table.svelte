@@ -3,36 +3,12 @@
   // 选中集合、排序筛选偏好、批量在途态全在内部；新建/编辑/批量添加弹窗与删除确认框自带。
   import { SvelteSet } from "svelte/reactivity";
   import { ScrollArea } from "#components/shadcn-svelte/scroll-area";
-  import { Badge } from "#components/shadcn-svelte/badge";
-  import { Button } from "#components/shadcn-svelte/button";
-  import { Checkbox } from "#components/shadcn-svelte/checkbox";
-  import {
-    DropdownMenu,
-    DropdownMenuContent,
-    DropdownMenuItem,
-    DropdownMenuSub,
-    DropdownMenuSubContent,
-    DropdownMenuSubTrigger,
-    DropdownMenuTrigger,
-  } from "#components/shadcn-svelte/dropdown-menu";
-  import { Switch } from "#components/shadcn-svelte/switch";
-  import {
-    Select,
-    SelectContent,
-    SelectItem,
-    SelectTrigger,
-    SelectValue,
-  } from "#components/shadcn-svelte/select";
-  import PencilIcon from "@lucide/svelte/icons/pencil";
-  import TrashIcon from "@lucide/svelte/icons/trash-2";
-  import MenuIcon from "@lucide/svelte/icons/menu";
   import ConfirmDialog from "#components/common/confirm-dialog.svelte";
   import { m } from "#libs/i18n/paraglide/messages";
   import type { LexiconEntry } from "#libs/commands/types";
   import {
     DEFAULT_LEXICON_FILTER,
     DEFAULT_LEXICON_SORT,
-    LEXICON_BATCH_ADD_LIMIT,
     batchCopyLexiconEntries,
     batchDeleteLexiconEntries,
     batchMoveLexiconEntries,
@@ -49,11 +25,12 @@
     saveLexiconFilterMode,
     saveLexiconSortMode,
     sortLexiconEntries,
-    updateLexiconEntry,
   } from "#libs/hooks/lexicon.svelte";
   import type { LexiconFilterMode, LexiconSortMode } from "#libs/hooks/lexicon.svelte";
   import EntryEditorDialog from "./entry-editor-dialog.svelte";
   import BatchAddDialog from "./batch-add-dialog.svelte";
+  import EntryListToolbar from "./entry-list-toolbar.svelte";
+  import EntryRow from "./entry-row.svelte";
 
   /** 当前查看的分组 id（页算好的有效值） */
   let { groupId }: { groupId: string } = $props();
@@ -105,9 +82,6 @@
     if (checked.has(id)) checked.delete(id);
     else checked.add(id);
   }
-
-  /** 批量复制 / 转移的目标分组：除当前查看分组外的全部分组（含全局组） */
-  const copyTargets = $derived(lexiconState.value.groups.filter((group) => group.id !== groupId));
 
   /** 复制 / 转移在途中禁用，避免重复提交 */
   let copyMoveBusy = $state(false);
@@ -164,22 +138,6 @@
       batchKey += 1;
     }
   }
-
-  /** 排序下拉项：添加顺序即后端落盘顺序 */
-  const sortItems = $derived([
-    { value: "added", label: m.lexicon_sort_added() },
-    { value: "pinyin-asc", label: m.lexicon_sort_pinyin_asc() },
-    { value: "pinyin-desc", label: m.lexicon_sort_pinyin_desc() },
-    { value: "weight-asc", label: m.lexicon_sort_weight_asc() },
-    { value: "weight-desc", label: m.lexicon_sort_weight_desc() },
-  ]);
-
-  /** 筛选下拉项：按启用状态过滤 */
-  const filterItems = $derived([
-    { value: "all", label: m.lexicon_filter_all() },
-    { value: "enabled", label: m.lexicon_filter_enabled() },
-    { value: "disabled", label: m.lexicon_filter_disabled() },
-  ]);
 
   /** 切换排序：非法取值直接忽略，合法即切内存态并落盘 */
   function handleSortChange(value: string): void {
@@ -243,143 +201,36 @@
     editingEntry = entry;
     editorOpen = true;
   }
+
+  /** 打开删除词条确认框 */
+  function openDeleteEntry(entry: LexiconEntry): void {
+    deletingEntryId = entry.id;
+    confirmDeleteEntry = true;
+  }
 </script>
 
 <div class="flex h-full flex-col gap-2 p-4">
-  <div class="flex shrink-0 items-center justify-between gap-2">
-    <h2 class="text-sm font-medium">{m.lexicon_entries_title()}</h2>
-    <div class="flex shrink-0 items-center gap-2">
-      {#if checked.size > 0}
-        {#key batchKey}
-          <DropdownMenu>
-            <DropdownMenuTrigger>
-              {#snippet child({ props })}
-                <Button
-                  variant="outline"
-                  size="sm"
-                  {...props}
-                  aria-label={`${m.lexicon_batch_actions()} (${checked.size})`}
-                  disabled={copyMoveBusy}
-                >
-                  {m.lexicon_batch_actions()} ({checked.size})
-                </Button>
-              {/snippet}
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" sideOffset={4}>
-              <DropdownMenuItem onSelect={() => void handleBatchAction("delete")}>
-                {m.lexicon_batch_delete()}
-              </DropdownMenuItem>
-              <DropdownMenuItem onSelect={() => void handleBatchAction("enable")}>
-                {m.lexicon_batch_enable()}
-              </DropdownMenuItem>
-              <DropdownMenuItem onSelect={() => void handleBatchAction("disable")}>
-                {m.lexicon_batch_disable()}
-              </DropdownMenuItem>
-              <DropdownMenuSub>
-                <DropdownMenuSubTrigger disabled={copyTargets.length === 0 || copyMoveBusy}>
-                  {m.lexicon_batch_copy()}
-                </DropdownMenuSubTrigger>
-                <DropdownMenuSubContent sideOffset={8}>
-                  {#each copyTargets as target (target.id)}
-                    <DropdownMenuItem
-                      disabled={copyMoveBusy}
-                      onSelect={() => void handleBatchCopy(target.id)}
-                    >
-                      {groupLabel(target)} ({entriesOfGroup(lexiconState.value.entries, target.id)
-                        .length})
-                    </DropdownMenuItem>
-                  {/each}
-                </DropdownMenuSubContent>
-              </DropdownMenuSub>
-              <DropdownMenuSub>
-                <DropdownMenuSubTrigger disabled={copyTargets.length === 0 || copyMoveBusy}>
-                  {m.lexicon_batch_move()}
-                </DropdownMenuSubTrigger>
-                <DropdownMenuSubContent sideOffset={8}>
-                  {#each copyTargets as target (target.id)}
-                    <DropdownMenuItem
-                      disabled={copyMoveBusy}
-                      onSelect={() => void handleBatchMove(target.id)}
-                    >
-                      {groupLabel(target)} ({entriesOfGroup(lexiconState.value.entries, target.id)
-                        .length})
-                    </DropdownMenuItem>
-                  {/each}
-                </DropdownMenuSubContent>
-              </DropdownMenuSub>
-            </DropdownMenuContent>
-          </DropdownMenu>
-        {/key}
-      {/if}
-      <Select
-        type="single"
-        value={sortMode}
-        items={sortItems}
-        onValueChange={(value) => handleSortChange(value)}
-      >
-        <SelectTrigger class="w-(--control-column-width)" aria-label={m.lexicon_sort_label()}>
-          <SelectValue placeholder={m.lexicon_sort_label()} />
-        </SelectTrigger>
-        <SelectContent>
-          {#each sortItems as item (item.value)}
-            <SelectItem value={item.value}>{item.label}</SelectItem>
-          {/each}
-        </SelectContent>
-      </Select>
-      <Select
-        type="single"
-        value={filterMode}
-        items={filterItems}
-        onValueChange={(value) => handleFilterChange(value)}
-      >
-        <SelectTrigger class="w-(--control-column-width)" aria-label={m.lexicon_filter_label()}>
-          <SelectValue placeholder={m.lexicon_filter_label()} />
-        </SelectTrigger>
-        <SelectContent>
-          {#each filterItems as item (item.value)}
-            <SelectItem value={item.value}>{item.label}</SelectItem>
-          {/each}
-        </SelectContent>
-      </Select>
-      <Button variant="outline" size="sm" onclick={openBatchAdd}>
-        {m.lexicon_batch_add_limited({ limit: LEXICON_BATCH_ADD_LIMIT })}
-      </Button>
-      <Button size="sm" onclick={openCreateEntry}>
-        {m.lexicon_new_entry()}
-      </Button>
-      <DropdownMenu>
-        <DropdownMenuTrigger>
-          {#snippet child({ props })}
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              {...props}
-              aria-label={m.lexicon_selection_menu()}
-              title={m.lexicon_selection_menu()}
-            >
-              <MenuIcon />
-            </Button>
-          {/snippet}
-        </DropdownMenuTrigger>
-        <DropdownMenuContent align="end" sideOffset={4}>
-          <DropdownMenuItem
-            disabled={visibleEntries.length === 0}
-            onSelect={() => selectAllVisible()}
-          >
-            {m.lexicon_select_all()}
-          </DropdownMenuItem>
-          <DropdownMenuItem
-            disabled={baseEntries.length === 0}
-            onSelect={() => {
-              confirmClearAll = true;
-            }}
-          >
-            {m.lexicon_clear_all()}
-          </DropdownMenuItem>
-        </DropdownMenuContent>
-      </DropdownMenu>
-    </div>
-  </div>
+  <EntryListToolbar
+    {groupId}
+    {batchKey}
+    checkedCount={checked.size}
+    {copyMoveBusy}
+    {sortMode}
+    {filterMode}
+    visibleCount={visibleEntries.length}
+    baseCount={baseEntries.length}
+    onSortChange={handleSortChange}
+    onFilterChange={handleFilterChange}
+    onBatchAction={(value) => void handleBatchAction(value)}
+    onBatchCopy={(targetGroupId) => void handleBatchCopy(targetGroupId)}
+    onBatchMove={(targetGroupId) => void handleBatchMove(targetGroupId)}
+    onSelectAllVisible={selectAllVisible}
+    onClearAll={() => {
+      confirmClearAll = true;
+    }}
+    onBatchAdd={openBatchAdd}
+    onCreateEntry={openCreateEntry}
+  />
   <p class="shrink-0 text-xs text-muted-foreground">{m.lexicon_rule_hint()}</p>
   {#if visibleEntries.length === 0}
     <div class="flex min-h-0 flex-1 items-center justify-center">
@@ -391,59 +242,13 @@
     <ScrollArea class="min-h-0 flex-1">
       <div class="flex flex-col gap-1 pr-1">
         {#each visibleEntries as entry (entry.id)}
-          <div class="flex items-center gap-2 rounded-lg bg-muted/50 px-2.5 py-2">
-            <Checkbox
-              checked={checked.has(entry.id)}
-              onCheckedChange={() => toggleCheck(entry.id)}
-              aria-label={entry.text}
-            />
-            <p class="min-w-0 flex-1 cursor-text truncate text-sm select-text">
-              <span class="font-medium">{entry.text}</span>
-              <span class="text-muted-foreground"> [{entry.pinyin}]</span>
-            </p>
-            <Badge
-              variant={entry.weight > 0
-                ? "default"
-                : entry.weight < 0
-                  ? "destructive"
-                  : "secondary"}
-              class="tabular-nums"
-              title={m.lexicon_entry_weight()}
-            >
-              {entry.weight}
-            </Badge>
-            <Switch
-              checked={entry.enabled}
-              onCheckedChange={(checked) =>
-                void updateLexiconEntry(
-                  entry.id,
-                  { enabled: checked },
-                  checked ? m.lexicon_entry_enable_done() : m.lexicon_entry_disable_done(),
-                )}
-              aria-label={`${entry.text} - ${m.lexicon_entry_enabled()}`}
-            />
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              onclick={() => openEditEntry(entry)}
-              aria-label={`${entry.text} - ${m.lexicon_edit()}`}
-              title={`${entry.text} - ${m.lexicon_edit()}`}
-            >
-              <PencilIcon />
-            </Button>
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              onclick={() => {
-                deletingEntryId = entry.id;
-                confirmDeleteEntry = true;
-              }}
-              aria-label={`${entry.text} - ${m.lexicon_delete()}`}
-              title={`${entry.text} - ${m.lexicon_delete()}`}
-            >
-              <TrashIcon />
-            </Button>
-          </div>
+          <EntryRow
+            {entry}
+            selected={checked.has(entry.id)}
+            onToggleCheck={toggleCheck}
+            onEdit={openEditEntry}
+            onDelete={openDeleteEntry}
+          />
         {/each}
       </div>
     </ScrollArea>
