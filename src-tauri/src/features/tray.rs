@@ -273,9 +273,63 @@ struct TrayMenuModel {
     shortcut_output: ShortcutOutput,
 }
 
+/// 菜单结构纯模型：只含模型 / 设备 id 及其顺序，忽略文案、选中、启用、录音等状态
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct TrayMenuStructure {
+    model_ids: Vec<String>,
+    device_ids: Vec<String>,
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+impl TrayMenuStructure {
+    const fn from_ids(model_ids: Vec<String>, device_ids: Vec<String>) -> Self {
+        Self {
+            model_ids,
+            device_ids,
+        }
+    }
+
+    fn from_model(model: &TrayMenuModel) -> Self {
+        Self::from_ids(
+            model
+                .models
+                .iter()
+                .map(|choice| choice.id.clone())
+                .collect(),
+            model
+                .devices
+                .iter()
+                .map(|device| device.id.clone())
+                .collect(),
+        )
+    }
+}
+
+/// 结构比较结果：集合或顺序不变走原地更新，仅文案 / 选中 / 启用 / 录音变化也走原地更新
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TrayRefreshMode {
+    InPlace,
+    Replace,
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn decide_tray_refresh(
+    previous: Option<&TrayMenuStructure>,
+    next: &TrayMenuStructure,
+) -> TrayRefreshMode {
+    if previous == Some(next) {
+        TrayRefreshMode::InPlace
+    } else {
+        TrayRefreshMode::Replace
+    }
+}
+
 /// 首建菜单后保留的条目句柄：反复刷新只改文案 / 启用态 / 勾选态，不反复 `set_menu`
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 struct TrayMenuHandles {
+    structure: TrayMenuStructure,
     toggle: MenuItem<Wry>,
     service: MenuItem<Wry>,
     quit: MenuItem<Wry>,
@@ -287,25 +341,6 @@ struct TrayMenuHandles {
     device_placeholder: Option<MenuItem<Wry>>,
     outputs: Submenu<Wry>,
     output_items: Vec<(ShortcutOutput, CheckMenuItem<Wry>)>,
-}
-
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-impl TrayMenuHandles {
-    /// 条目集合是否一致：模型 / 设备列表增删或顺序变化才需要重建整棵菜单
-    fn matches_structure(&self, model: &TrayMenuModel) -> bool {
-        self.model_items.len() == model.models.len()
-            && self
-                .model_items
-                .iter()
-                .zip(&model.models)
-                .all(|((id, _), choice)| id == &choice.id)
-            && self.device_items.len() == model.devices.len()
-            && self
-                .device_items
-                .iter()
-                .zip(&model.devices)
-                .all(|((id, _), device)| id == &device.id)
-    }
 }
 
 /// 托盘菜单句柄缓存：与 `cores::tray` 的首次 setup 及后续刷新共用
@@ -378,16 +413,13 @@ fn build_menu(app: &AppHandle) -> anyhow::Result<Menu<Wry>> {
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn refresh_menu(app: &AppHandle) -> anyhow::Result<crate::cores::tray::TrayMenuUpdate> {
     let model = load_menu_model(app);
-    let structure_matches = {
+    let structure = TrayMenuStructure::from_model(&model);
+    {
         let guard = lock_or_recover(menu_handles());
-        guard
-            .as_ref()
-            .is_some_and(|handles| handles.matches_structure(&model))
-    };
-    if structure_matches {
-        let guard = lock_or_recover(menu_handles());
-        if let Some(handles) = guard.as_ref() {
-            update_menu_handles(handles, &model)?;
+        if let Some(handles) = guard.as_ref()
+            && decide_tray_refresh(Some(&handles.structure), &structure) == TrayRefreshMode::InPlace
+        {
+            update_menu_handles(handles, &model);
             return Ok(crate::cores::tray::TrayMenuUpdate::InPlace);
         }
     }
@@ -396,51 +428,105 @@ fn refresh_menu(app: &AppHandle) -> anyhow::Result<crate::cores::tray::TrayMenuU
     Ok(crate::cores::tray::TrayMenuUpdate::Replace(menu))
 }
 
-/// 原地刷新全部动态条目：文案、启用态与勾选态
+/// 原地更新单项失败只记 warning，不中断后续条目刷新
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-fn update_menu_handles(handles: &TrayMenuHandles, model: &TrayMenuModel) -> anyhow::Result<()> {
-    handles.toggle.set_text(t!("tray.toggle"))?;
-    handles.quit.set_text(t!("tray.quit"))?;
+fn warn_menu_item_update(item: &str, field: &str, result: tauri::Result<()>) {
+    if let Err(err) = result {
+        log::warn!("failed to update tray menu item {item} ({field}): {err:#}");
+    }
+}
+
+/// 原地刷新全部动态条目：文案、启用态与勾选态；每项独立 best-effort，单项失败继续后续
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn update_menu_handles(handles: &TrayMenuHandles, model: &TrayMenuModel) {
+    warn_menu_item_update("toggle", "text", handles.toggle.set_text(t!("tray.toggle")));
+    warn_menu_item_update("quit", "text", handles.quit.set_text(t!("tray.quit")));
     let (service_text, service_enabled) =
         service_item_state(model.status, model.busy, model.selected_model.is_some());
-    handles.service.set_text(service_text)?;
-    handles.service.set_enabled(service_enabled)?;
+    warn_menu_item_update("service", "text", handles.service.set_text(service_text));
+    warn_menu_item_update(
+        "service",
+        "enabled",
+        handles.service.set_enabled(service_enabled),
+    );
 
     let transitioning = model.busy || model.status == ServiceState::Starting;
-    handles.models.set_text(t!("tray.models"))?;
-    handles
-        .models
-        .set_enabled(!transitioning && !model.models.is_empty())?;
+    warn_menu_item_update("models", "text", handles.models.set_text(t!("tray.models")));
+    warn_menu_item_update(
+        "models",
+        "enabled",
+        handles
+            .models
+            .set_enabled(!transitioning && !model.models.is_empty()),
+    );
     if let Some(placeholder) = handles.model_placeholder.as_ref() {
-        placeholder.set_text(t!("tray.no_models"))?;
+        warn_menu_item_update(
+            "models-placeholder",
+            "text",
+            placeholder.set_text(t!("tray.no_models")),
+        );
     }
     for ((_, item), choice) in handles.model_items.iter().zip(&model.models) {
-        item.set_text(escape_menu_text(&choice.display_name))?;
-        item.set_enabled(!transitioning)?;
-        item.set_checked(model.selected_model.as_deref() == Some(choice.id.as_str()))?;
+        let item_label = format!("model:{}", choice.id);
+        warn_menu_item_update(
+            &item_label,
+            "text",
+            item.set_text(escape_menu_text(&choice.display_name)),
+        );
+        warn_menu_item_update(&item_label, "enabled", item.set_enabled(!transitioning));
+        warn_menu_item_update(
+            &item_label,
+            "checked",
+            item.set_checked(model.selected_model.as_deref() == Some(choice.id.as_str())),
+        );
     }
 
-    handles.devices.set_text(t!("tray.devices"))?;
-    handles
-        .devices
-        .set_enabled(!model.recording && !model.devices.is_empty())?;
+    warn_menu_item_update(
+        "devices",
+        "text",
+        handles.devices.set_text(t!("tray.devices")),
+    );
+    warn_menu_item_update(
+        "devices",
+        "enabled",
+        handles
+            .devices
+            .set_enabled(!model.recording && !model.devices.is_empty()),
+    );
     if let Some(placeholder) = handles.device_placeholder.as_ref() {
-        placeholder.set_text(t!("tray.no_devices"))?;
+        warn_menu_item_update(
+            "devices-placeholder",
+            "text",
+            placeholder.set_text(t!("tray.no_devices")),
+        );
     }
     for ((_, item), device) in handles.device_items.iter().zip(&model.devices) {
-        item.set_text(device_label(device))?;
-        item.set_enabled(!model.recording)?;
-        item.set_checked(model.selected_device.as_deref() == Some(device.id.as_str()))?;
+        let item_label = format!("device:{}", device.id);
+        warn_menu_item_update(&item_label, "text", item.set_text(device_label(device)));
+        warn_menu_item_update(&item_label, "enabled", item.set_enabled(!model.recording));
+        warn_menu_item_update(
+            &item_label,
+            "checked",
+            item.set_checked(model.selected_device.as_deref() == Some(device.id.as_str())),
+        );
     }
 
-    handles.outputs.set_text(t!("tray.outputs"))?;
+    warn_menu_item_update(
+        "outputs",
+        "text",
+        handles.outputs.set_text(t!("tray.outputs")),
+    );
     let options = output_options();
     for ((_, item), (output, label)) in handles.output_items.iter().zip(options) {
-        item.set_text(label)?;
-        item.set_enabled(true)?;
-        item.set_checked(output == model.shortcut_output)?;
+        let item_label = format!("output:{}", output.as_str());
+        warn_menu_item_update(&item_label, "text", item.set_text(label));
+        warn_menu_item_update(&item_label, "enabled", item.set_enabled(true));
+        warn_menu_item_update(
+            &item_label,
+            "checked",
+            item.set_checked(output == model.shortcut_output),
+        );
     }
-    Ok(())
 }
 
 /// 首次建菜单或列表结构变化时构建完整菜单，并返回条目句柄
@@ -472,6 +558,7 @@ fn build_menu_from_model(
         .item(&quit)
         .build()?;
     let handles = TrayMenuHandles {
+        structure: TrayMenuStructure::from_model(model),
         toggle,
         service,
         quit,
@@ -964,5 +1051,127 @@ mod tests {
     fn menu_text_escapes_ampersand() {
         assert_eq!(escape_menu_text("Mic & Line"), "Mic && Line");
         assert_eq!(escape_menu_text("Mic"), "Mic");
+    }
+
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    fn menu_model(
+        models: &[(&str, &str)],
+        devices: &[(&str, &str)],
+        selected_model: &str,
+        selected_device: &str,
+        recording: bool,
+    ) -> TrayMenuModel {
+        TrayMenuModel {
+            models: models
+                .iter()
+                .map(|(id, name)| ModelChoice {
+                    id: (*id).to_owned(),
+                    display_name: (*name).to_owned(),
+                })
+                .collect(),
+            devices: devices
+                .iter()
+                .map(|(id, name)| device(id, name, false))
+                .collect(),
+            selected_model: Some(selected_model.to_owned()),
+            selected_device: Some(selected_device.to_owned()),
+            status: ServiceState::Stopped,
+            recording,
+            busy: false,
+            shortcut_output: ShortcutOutput::Clipboard,
+        }
+    }
+
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[test]
+    fn tray_structure_replaces_only_on_model_or_device_id_list_changes() {
+        let base = menu_model(
+            &[("m1", "Model A"), ("m2", "Model B")],
+            &[("d1", "Mic A"), ("d2", "Mic B")],
+            "m1",
+            "d1",
+            false,
+        );
+        let base_structure = TrayMenuStructure::from_model(&base);
+        assert_eq!(
+            decide_tray_refresh(None, &base_structure),
+            TrayRefreshMode::Replace
+        );
+
+        // 文案、选中、启用、录音、输出方式等状态变化不改结构 → InPlace
+        let mut state_changed = menu_model(
+            &[("m1", "Renamed A"), ("m2", "Renamed B")],
+            &[("d1", "Renamed Mic"), ("d2", "Other Mic")],
+            "m2",
+            "d2",
+            true,
+        );
+        state_changed.status = ServiceState::Running;
+        state_changed.busy = true;
+        state_changed.shortcut_output = ShortcutOutput::Paste;
+        let state_structure = TrayMenuStructure::from_model(&state_changed);
+        assert_eq!(base_structure, state_structure);
+        assert_eq!(
+            decide_tray_refresh(Some(&base_structure), &state_structure),
+            TrayRefreshMode::InPlace
+        );
+
+        // 模型 / 设备 id 集合或顺序变化 → Replace
+        let reordered_models = menu_model(
+            &[("m2", "Model B"), ("m1", "Model A")],
+            &[("d1", "Mic A"), ("d2", "Mic B")],
+            "m1",
+            "d1",
+            false,
+        );
+        assert_eq!(
+            decide_tray_refresh(
+                Some(&base_structure),
+                &TrayMenuStructure::from_model(&reordered_models)
+            ),
+            TrayRefreshMode::Replace
+        );
+        let added_model = menu_model(
+            &[("m1", "Model A"), ("m2", "Model B"), ("m3", "Model C")],
+            &[("d1", "Mic A"), ("d2", "Mic B")],
+            "m1",
+            "d1",
+            false,
+        );
+        assert_eq!(
+            decide_tray_refresh(
+                Some(&base_structure),
+                &TrayMenuStructure::from_model(&added_model)
+            ),
+            TrayRefreshMode::Replace
+        );
+        let removed_device = menu_model(
+            &[("m1", "Model A"), ("m2", "Model B")],
+            &[("d2", "Mic B")],
+            "m1",
+            "d1",
+            false,
+        );
+        assert_eq!(
+            decide_tray_refresh(
+                Some(&base_structure),
+                &TrayMenuStructure::from_model(&removed_device)
+            ),
+            TrayRefreshMode::Replace
+        );
+        let reordered_devices = menu_model(
+            &[("m1", "Model A"), ("m2", "Model B")],
+            &[("d2", "Mic B"), ("d1", "Mic A")],
+            "m1",
+            "d1",
+            false,
+        );
+        assert_eq!(
+            decide_tray_refresh(
+                Some(&base_structure),
+                &TrayMenuStructure::from_model(&reordered_devices)
+            ),
+            TrayRefreshMode::Replace
+        );
     }
 }

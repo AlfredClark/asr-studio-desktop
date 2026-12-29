@@ -12,8 +12,8 @@ use tauri_plugin_store::StoreExt;
 pub const LEXICON_FILE: &str = "lexicon.json";
 /// 词库文件内的唯一数据键
 const KEY_DATA: &str = "data";
-/// 词库结构版本：首版为 `1`，后续字段变更时递增并补迁移
-pub const LEXICON_SCHEMA_VERSION: u32 = 1;
+/// 词库结构版本：首版为 `1`；`2` 起迁移“单引号 / 单书名号”等旧拼音建议
+pub const LEXICON_SCHEMA_VERSION: u32 = 2;
 /// 全局分组的固定 id：任何生效分组下均启用
 pub const GLOBAL_GROUP_ID: &str = "global";
 
@@ -105,7 +105,24 @@ pub fn load_data(app: &tauri::AppHandle) -> LexiconData {
         LexiconData::default()
     });
     ensure_global_group(&mut data);
+    migrate_data(&mut data);
     data
+}
+
+/// 存量拼音迁移：仅当落盘拼音等于旧建议值时改写，手改值保持不变；版本已到即跳过（幂等）
+fn migrate_data(data: &mut LexiconData) -> bool {
+    if data.version >= LEXICON_SCHEMA_VERSION {
+        return false;
+    }
+    for entry in &mut data.entries {
+        if let Some(next) =
+            crate::cores::pinyin_text::upgraded_suggestion(&entry.text, &entry.pinyin)
+        {
+            entry.pinyin = next;
+        }
+    }
+    data.version = LEXICON_SCHEMA_VERSION;
+    true
 }
 
 /// 保证全局种子组存在（缺失即补；调用方已持有读或写上下文，本函数不加锁）
@@ -220,5 +237,52 @@ mod tests {
             is_global: false,
         }]);
         assert_ne!(first, second);
+    }
+
+    #[test]
+    fn migrate_rewrites_only_legacy_suggestions_idempotently() {
+        let mut data = LexiconData {
+            version: 1,
+            groups: Vec::new(),
+            entries: vec![
+                LexiconEntry {
+                    id: "w1".to_owned(),
+                    group_id: GLOBAL_GROUP_ID.to_owned(),
+                    text: "单引号".to_owned(),
+                    pinyin: "shan yin hao".to_owned(),
+                    weight: 0,
+                    enabled: true,
+                },
+                LexiconEntry {
+                    id: "w2".to_owned(),
+                    group_id: GLOBAL_GROUP_ID.to_owned(),
+                    text: "单书名号".to_owned(),
+                    pinyin: "dan shu ming hao".to_owned(),
+                    weight: 0,
+                    enabled: true,
+                },
+                LexiconEntry {
+                    id: "w3".to_owned(),
+                    group_id: GLOBAL_GROUP_ID.to_owned(),
+                    text: "单引号".to_owned(),
+                    pinyin: "shan yin hao".to_owned(),
+                    weight: 0,
+                    enabled: true,
+                },
+            ],
+        };
+        data.entries[2].pinyin = "zi ding yi".to_owned();
+
+        assert!(migrate_data(&mut data));
+        assert_eq!(data.version, LEXICON_SCHEMA_VERSION);
+        assert_eq!(data.entries[0].pinyin, "dan yin hao");
+        // 已等于新建议的手改值保持不变
+        assert_eq!(data.entries[1].pinyin, "dan shu ming hao");
+        // 与旧建议不等的手改值保持不变
+        assert_eq!(data.entries[2].pinyin, "zi ding yi");
+
+        // 再次迁移为幂等空操作
+        assert!(!migrate_data(&mut data));
+        assert_eq!(data.entries[0].pinyin, "dan yin hao");
     }
 }

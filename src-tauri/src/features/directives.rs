@@ -11,6 +11,7 @@ use crate::cores::directives::{
     ActionDirection, Directive, DirectiveAction, INTERVAL_MS_MAX, INTERVAL_MS_MIN, TOLERANCE_MAX,
     TOLERANCE_MIN,
 };
+use crate::cores::foreground_io;
 use crate::features::lexicon::{MoveDirection, parse_pinyin, suggest_pinyin};
 use crate::features::output::OutputReport;
 
@@ -613,9 +614,25 @@ fn enigo_key_platform(id: &str) -> Option<enigo::Key> {
     })
 }
 
+/// 文本指令投递：复用输出链路；由调用方已持有前台输入锁时使用
+fn replay_text_directive(
+    directive: &Directive,
+    text: &str,
+    output: impl FnOnce(&str) -> anyhow::Result<OutputReport>,
+) -> anyhow::Result<ReplayReport> {
+    // 存量文件可被手改，文本模式先重验操作载荷再投递
+    check_operation(&directive.actions, Some(text))?;
+    let output = output(text)?;
+    Ok(ReplayReport {
+        executed: 0,
+        output: Some(output),
+    })
+}
+
 /// 回放指令：文本模式复用服务输出链路；按键模式逐事件回放（每个事件前等待 `interval_ms`）。
 /// 未知键直接拒绝；中途失败时补放残留按下，避免用户键盘"粘键"。调用方在 `spawn_blocking` 内执行。
 ///
+/// 最外层统一持有进程级前台输入锁；文本模式调用已解锁的 `output_text_unlocked`，避免重复加锁死锁。
 /// 仅桌面端，移动端无此能力
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub fn replay_directive(app: &tauri::AppHandle, id: &str) -> anyhow::Result<ReplayReport> {
@@ -629,13 +646,10 @@ pub fn replay_directive(app: &tauri::AppHandle, id: &str) -> anyhow::Result<Repl
         }
         directive
     };
+    let _guard = foreground_io::lock();
     if let Some(text) = directive.insert_text.as_deref() {
-        // 存量文件可被手改，文本模式先重验操作载荷再投递
-        check_operation(&directive.actions, Some(text))?;
-        let output = super::output::output_text(app, text)?;
-        return Ok(ReplayReport {
-            executed: 0,
-            output: Some(output),
+        return replay_text_directive(&directive, text, |text| {
+            super::output::output_text_unlocked(app, text)
         });
     }
     // 存量文件可被手改，重放前重验平衡与映射，未按第一个键前全部拦下
@@ -1159,6 +1173,31 @@ mod tests {
         assert!(enigo_key("Apps").is_none());
         #[cfg(target_os = "windows")]
         assert!(enigo_key("Apps").is_some());
+    }
+
+    #[test]
+    fn text_replay_helper_does_not_reacquire_foreground_lock() {
+        use crate::features::output::{OutputReason, OutputVia};
+
+        let mut directive = directive("d-1", "插入签名");
+        directive.actions = Vec::new();
+        directive.insert_text = Some(String::from("签名"));
+        // 模拟 replay_directive 已持有外层锁：纯文本投递辅助不得再次加锁，否则死锁
+        let _guard = foreground_io::lock();
+        let report = replay_text_directive(&directive, "签名", |text| {
+            assert_eq!(text, "签名");
+            Ok(OutputReport {
+                via: OutputVia::Clipboard,
+                fallback: false,
+                reason: OutputReason::AsConfigured,
+            })
+        })
+        .expect("text replay succeeds under held lock");
+        assert_eq!(report.executed, 0);
+        assert_eq!(
+            report.output.expect("output report").via,
+            OutputVia::Clipboard
+        );
     }
 
     #[test]

@@ -404,6 +404,7 @@
                     {m.directives_regenerate_pinyin()}
                   </Button>
                 </div>
+                <p class="text-xs text-muted-foreground">{m.pinyin_suggestion_hint()}</p>
               </div>
               <div class="flex flex-col gap-1 text-sm">
                 <span class="font-medium">{m.directives_interval()}</span>

@@ -8,10 +8,18 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 use std::sync::{Arc, Mutex, OnceLock};
 
+use crate::cores::foreground_io;
 use crate::cores::lexicon::{LexiconData, LexiconEntry, LexiconGroup};
 use crate::cores::pinyin_correction::{self, fold_syllable};
+#[cfg(test)]
+use crate::cores::pinyin_text::PINYIN_WORD_PATCH;
+use crate::cores::pinyin_text::char_readings;
+pub use crate::cores::pinyin_text::suggest_pinyin;
 
-use super::output::{read_clipboard, send_copy_keystroke, write_clipboard};
+use super::output::{
+    read_clipboard, restore_clipboard_snapshot, send_copy_keystroke,
+    should_restore_clipboard_snapshot, snapshot_clipboard,
+};
 
 /// 分组移动方向：上移（更靠前）/ 下移（更靠后，仲裁时更优先）
 ///
@@ -109,74 +117,6 @@ pub fn parse_pinyin(raw: &str) -> Vec<String> {
         .collect()
 }
 
-/// 为词面建议拼音：词语优先最长匹配（多音字按词定音），无声调空格连接，非汉字跳过
-pub fn suggest_pinyin(text: &str) -> String {
-    char_readings(text)
-        .into_iter()
-        .map(|(_, syllable)| syllable)
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
-/// 读音补丁：词典数据勘误或常见歧义的人工裁决，优先于整词匹配；
-/// 读音为空格连接的无声调音节，字数必须与音节数一致（有单测锁死）
-const PINYIN_WORD_PATCH: &[(&str, &str)] = &[
-    // “一行”作量词读 hang（一行诗/字）；作行列讲读 xing（一行人），后者罕见，按常用裁决
-    ("一行", "yi hang"),
-];
-
-/// 补丁最长匹配：返回匹配词的字节长度与读音
-fn match_patch(rest: &str) -> Option<(usize, &'static str)> {
-    let mut best: Option<(usize, &'static str)> = None;
-    for (word, reading) in PINYIN_WORD_PATCH {
-        if rest.starts_with(word) && best.is_none_or(|(len, _)| word.len() > len) {
-            best = Some((word.len(), reading));
-        }
-    }
-    best
-}
-
-/// 整词匹配片段转逐字读音
-fn convert_gap(gap: &str, pairs: &mut Vec<(char, String)>) {
-    if gap.is_empty() {
-        return;
-    }
-    let converted = pinyin::Converter::new(gap)
-        .without_tone()
-        .only_hans()
-        .no_punctuation()
-        .convert();
-    let tokens: Vec<String> = converted.iter().collect();
-    for (word, token) in converted.into_iter().zip(tokens) {
-        pairs.extend(split_word_reading(&word.text, &token));
-    }
-}
-
-/// 逐字读音：补丁词优先最长匹配，其余片段走整词匹配；非汉字无读音
-fn char_readings(text: &str) -> Vec<(char, String)> {
-    let mut pairs = Vec::new();
-    let mut gap = String::new();
-    let mut rest = text;
-    while !rest.is_empty() {
-        if let Some((len, reading)) = match_patch(rest) {
-            convert_gap(&gap, &mut pairs);
-            gap.clear();
-            let (head, tail) = rest.split_at(len);
-            pairs.extend(
-                head.chars()
-                    .zip(reading.split_whitespace().map(str::to_owned)),
-            );
-            rest = tail;
-        } else {
-            let c = rest.chars().next().expect("non-empty str has a first char");
-            gap.push(c);
-            rest = &rest[c.len_utf8()..];
-        }
-    }
-    convert_gap(&gap, &mut pairs);
-    pairs
-}
-
 /// 解析出的生效词条：附带所属分组在分组列表中的序号（越大越靠后，仲裁时优先）；
 /// 全局组恒置顶（序号最小），同权重下天然靠后；`order` 为词条在落盘数组中的下标，即添加顺序
 #[derive(Debug, Clone, Copy)]
@@ -258,32 +198,6 @@ struct SyllableStream {
 }
 
 /// 构建音节流；无拼音字符直接跳过（对齐不断错）；纠正规则对两侧同折叠
-/// 词读音按字拆分：字数与音节数一致时逐字配对；不一致时（如儿化）回落逐字首选音
-fn split_word_reading(word: &str, token: &str) -> Vec<(char, String)> {
-    let wchars: Vec<char> = word.chars().collect();
-    let syllables: Vec<&str> = token.split_whitespace().collect();
-    if wchars.len() == syllables.len() {
-        return wchars
-            .into_iter()
-            .zip(syllables)
-            .map(|(c, s)| (c, s.to_owned()))
-            .collect();
-    }
-    let fallback = pinyin::Pinyin::chars(word).without_tone();
-    let readings: Vec<String> = fallback.iter().collect();
-    fallback
-        .into_iter()
-        .enumerate()
-        .filter_map(|(index, item)| {
-            let mut item_chars = item.text.chars();
-            match (item_chars.next(), item_chars.next()) {
-                (Some(c), None) => readings.get(index).map(|reading| (c, reading.clone())),
-                _ => None,
-            }
-        })
-        .collect()
-}
-
 fn build_syllable_stream(
     text: &str,
     chars: &[char],
@@ -1116,14 +1030,16 @@ const CAPTURE_POLL_MS: u64 = 50;
 /// 轮询上限：10 步共 500ms，超时即视为无选中，静默返回
 const CAPTURE_POLL_ROUNDS: u32 = 10;
 
-/// 抓取当前选中文本：快照剪贴板 → 发复制键 → 轮询等落定 → 与快照比对；
+/// 抓取当前选中文本：快照剪贴板（文本或图片）→ 发复制键 → 轮询等落定 → 与快照比对；
 /// 无选中、剪贴板不可读、发键失败一律返回 `None`（调用方静默返回，不提示）。
-/// 成功后按原样恢复快照（仅快照为文本时；恢复前复核仍是本次内容，用户中途复制即让路）。
+/// 成功后按原样恢复快照（文本 / 图片共用判定；恢复前复核仍是本次内容，用户中途复制即让路）。
 ///
-/// 阻塞调用方线程约 800ms（含松开等待与轮询）；调用方在 `spawn_blocking` 内执行，不占异步运行时。
+/// 持有进程级前台输入锁并阻塞调用方线程约 800ms（含松开等待与轮询）；
+/// 调用方在 `spawn_blocking` 内执行，不占异步运行时。
 fn capture_selected_text(app: &tauri::AppHandle) -> Option<String> {
+    let _guard = foreground_io::lock();
     std::thread::sleep(std::time::Duration::from_millis(CAPTURE_PRE_DELAY_MS));
-    let previous = read_clipboard(app);
+    let previous = snapshot_clipboard(app);
     if let Err(err) = send_copy_keystroke() {
         log::debug!("quick lexicon copy keystroke failed, skipping: {err:#}");
         return None;
@@ -1131,10 +1047,16 @@ fn capture_selected_text(app: &tauri::AppHandle) -> Option<String> {
     for _ in 0..CAPTURE_POLL_ROUNDS {
         std::thread::sleep(std::time::Duration::from_millis(CAPTURE_POLL_MS));
         match read_clipboard(app) {
-            Some(current) if !current.trim().is_empty() && Some(&current) != previous.as_ref() => {
-                if let Some(previous) = &previous
-                    && read_clipboard(app).as_deref() == Some(current.as_str())
-                    && let Err(err) = write_clipboard(app, previous)
+            Some(current)
+                if !current.trim().is_empty() && previous.as_text() != Some(current.as_str()) =>
+            {
+                if read_clipboard(app).as_deref() == Some(current.as_str())
+                    && should_restore_clipboard_snapshot(
+                        &previous,
+                        &current,
+                        Some(current.as_str()),
+                    )
+                    && let Err(err) = restore_clipboard_snapshot(app, &previous)
                 {
                     log::warn!("failed to restore clipboard after quick lexicon capture: {err:#}");
                 }

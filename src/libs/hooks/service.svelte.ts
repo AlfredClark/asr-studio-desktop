@@ -19,7 +19,9 @@ import {
   refreshDirectives,
   suggestDirectivePinyin,
 } from "#libs/hooks/directives.svelte";
+import { withForegroundIoLock } from "#libs/hooks/foreground-io";
 import { groupLabel, lexiconState, refreshLexicon } from "#libs/hooks/lexicon.svelte";
+import { ShortcutCoordinator } from "#libs/hooks/shortcut-coordinator";
 import { m } from "#libs/i18n/paraglide/messages";
 import { toast } from "#libs/utils/toast";
 
@@ -589,25 +591,16 @@ async function stopAndTranscribe(raw = false): Promise<RecognitionRecord | null>
 /** 快捷词库触发事件名（与 Rust 侧同名字面量会合，改名需两端同步） */
 const SHORTCUT_QUICK_LEXICON_TRIGGER_EVENT = "quick-lexicon-trigger";
 
-/** 快捷词库触发处理中：防重复提交（抓取阻塞约 500ms） */
-let quickLexiconBusy = false;
+/** 三路快捷键操作锁与入口守卫：并发协调抽在独立模块，本文件只做接线与业务编排 */
+const shortcutCoordinator = new ShortcutCoordinator();
 
-/** 前台输入串行队列：快捷收录抓取、语音文本输出与指令回放共用，避免剪贴板/模拟按键互相污染 */
-let foregroundIoQueue: Promise<void> = Promise.resolve();
-
-/** 在串行队列中执行前台输入任务：任务失败也会释放队列 */
-async function withForegroundIoLock<T>(task: () => Promise<T>): Promise<T> {
-  const previous = foregroundIoQueue;
-  let release = (): void => {};
-  foregroundIoQueue = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  await previous;
-  try {
-    return await task();
-  } finally {
-    release();
-  }
+/** 采集入口守卫所需的当前运行时快照 */
+function shortcutGuardSnapshot() {
+  return {
+    recognizing: serviceState.recognizing,
+    switching: serviceState.switching,
+    serviceRunning: serviceState.status?.state === "running",
+  };
 }
 
 let quickLexiconListening = false;
@@ -631,18 +624,7 @@ export async function listenQuickLexicon(): Promise<void> {
  * / 全部跳过静默返回，有写入才刷新词库并提示。
  */
 export async function handleQuickLexiconTrigger(): Promise<void> {
-  if (
-    quickLexiconBusy ||
-    voiceBusy ||
-    directiveBusy ||
-    serviceState.recognizing ||
-    serviceState.switching ||
-    serviceState.status?.state !== "running"
-  ) {
-    return;
-  }
-  quickLexiconBusy = true;
-  try {
+  await shortcutCoordinator.run("quickLexicon", shortcutGuardSnapshot(), async () => {
     const result = await withForegroundIoLock(() => commands.quickAddSelectionToLexicon().result());
     if (result.status === "error") {
       reportCommandFailure("[service] quick lexicon failed", result.error);
@@ -656,19 +638,11 @@ export async function handleQuickLexiconTrigger(): Promise<void> {
       lexiconState.value.groups.find((item) => item.is_global);
     const name = group == null ? stored : groupLabel(group);
     toast.success(m.lexicon_quick_added({ count: result.data.added, name }));
-  } finally {
-    quickLexiconBusy = false;
-  }
+  });
 }
 
 /** 指令触发事件名（与 Rust 侧同名字面量会合，改名需两端同步） */
 const SHORTCUT_DIRECTIVE_TRIGGER_EVENT = "directive-trigger";
-
-/** 语音快捷键处理中：覆盖启动、停止转写与输出；录音持续期间会释放，允许另一路停止键收尾 */
-let voiceBusy = false;
-
-/** 指令触发处理中：防重复提交（转写 + 回放为长任务） */
-let directiveBusy = false;
 
 let directiveListening = false;
 
@@ -691,77 +665,76 @@ export async function listenDirective(): Promise<void> {
  * 全程不显示本窗口，焦点留在用户当前应用；回放失败才提示。
  */
 export async function handleDirectiveTrigger(): Promise<void> {
-  if (voiceBusy || directiveBusy || serviceState.switching || serviceState.recognizing) return;
-  directiveBusy = true;
-  let executionPending = false;
-  try {
-    if (serviceState.recording) {
-      const result = await stopAndTranscribe(true);
-      if (result == null) return;
-      // 转写完成后立即进入执行态，覆盖匹配、回放与完成通知，避免浮窗中途隐藏再显示
-      executionPending = true;
-      await commands.beginDirectiveExecution().failed((failure) => {
-        reportCommandFailure("[service] directive execution begin failed", failure);
-      });
-      await refreshDirectives();
-      const spoken = normalizeDirectivePinyin(await suggestDirectivePinyin(result.text));
-      const matched = findDirectiveByPinyin(directiveState.value, spoken, result.text, {
-        enabled: configValue("pinyin_correction_enabled", false),
-        rules: configValue("pinyin_correction_rules", []),
-        applyRecognition: configValue("pinyin_correction_apply_recognition", true),
-        applyDirective: configValue("pinyin_correction_apply_directive", true),
-      });
-      // 指令展示字段回填：命中与否、口语拼音、命中指令名均落盘到历史记录
-      const stored = serviceState.history.find((item) => item.id === result.id);
-      if (stored) {
-        stored.spokenPinyin = spoken;
-        stored.directiveHit = matched != null;
-        stored.directiveName = matched?.name ?? "";
-      }
-      if (matched == null) {
-        // 未命中同样走连续浮窗：开启指令提醒时由执行态直接转为未命中通知
-        await commands.notifyDirectiveMissed(result.text).failed((failure) => {
-          reportCommandFailure("[service] directive missed notice failed", failure);
+  await shortcutCoordinator.run("directive", shortcutGuardSnapshot(), async () => {
+    let executionPending = false;
+    try {
+      if (serviceState.recording) {
+        const result = await stopAndTranscribe(true);
+        if (result == null) return;
+        // 转写完成后立即进入执行态，覆盖匹配、回放与完成通知，避免浮窗中途隐藏再显示
+        executionPending = true;
+        await commands.beginDirectiveExecution().failed((failure) => {
+          reportCommandFailure("[service] directive execution begin failed", failure);
         });
+        await refreshDirectives();
+        const spoken = normalizeDirectivePinyin(await suggestDirectivePinyin(result.text));
+        const matched = findDirectiveByPinyin(directiveState.value, spoken, result.text, {
+          enabled: configValue("pinyin_correction_enabled", false),
+          rules: configValue("pinyin_correction_rules", []),
+          applyRecognition: configValue("pinyin_correction_apply_recognition", true),
+          applyDirective: configValue("pinyin_correction_apply_directive", true),
+        });
+        // 指令展示字段回填：命中与否、口语拼音、命中指令名均落盘到历史记录
+        const stored = serviceState.history.find((item) => item.id === result.id);
+        if (stored) {
+          stored.spokenPinyin = spoken;
+          stored.directiveHit = matched != null;
+          stored.directiveName = matched?.name ?? "";
+        }
+        if (matched == null) {
+          // 未命中同样走连续浮窗：开启指令提醒时由执行态直接转为未命中通知
+          await commands.notifyDirectiveMissed(result.text).failed((failure) => {
+            reportCommandFailure("[service] directive missed notice failed", failure);
+          });
+          return;
+        }
+        const replayed = await withForegroundIoLock(() =>
+          commands.replayDirective(matched.id).result(),
+        );
+        if (replayed.status === "error") {
+          toast.error(m.directives_replay_failed());
+          reportCommandFailure("[service] directive replay failed", replayed.error);
+        } else {
+          // 文本指令与服务共用输出链路：降级到剪贴板时给出同口径提示
+          if (replayed.data.output != null) warnOutputFallback(replayed.data.output);
+          await commands.notifyDirectiveExecuted(matched.name).failed((failure) => {
+            reportCommandFailure("[service] directive notice failed", failure);
+          });
+        }
         return;
       }
-      const replayed = await withForegroundIoLock(() =>
-        commands.replayDirective(matched.id).result(),
-      );
-      if (replayed.status === "error") {
-        toast.error(m.directives_replay_failed());
-        reportCommandFailure("[service] directive replay failed", replayed.error);
+      // 热路径：已有选中与状态只同步快照（模型清单走全盘 stat，枚举设备碰硬件）；
+      // 冷启动（未水合）才全量刷新，补齐默认模型与设备
+      if (
+        serviceState.selectedDevice != null &&
+        serviceState.selectedModel != null &&
+        serviceState.status != null
+      ) {
+        await refreshServiceStatus();
       } else {
-        // 文本指令与服务共用输出链路：降级到剪贴板时给出同口径提示
-        if (replayed.data.output != null) warnOutputFallback(replayed.data.output);
-        await commands.notifyDirectiveExecuted(matched.name).failed((failure) => {
-          reportCommandFailure("[service] directive notice failed", failure);
+        await refreshServiceData();
+      }
+      if (serviceState.status?.state !== "running") return;
+      await startTestRecording();
+    } finally {
+      if (executionPending) {
+        // 已进入完成通知时为空操作；未命中、回放失败或通知关闭时在此清空执行态
+        await commands.finishDirectiveExecution().failed((failure) => {
+          reportCommandFailure("[service] directive execution finish failed", failure);
         });
       }
-      return;
     }
-    // 热路径：已有选中与状态只同步快照（模型清单走全盘 stat，枚举设备碰硬件）；
-    // 冷启动（未水合）才全量刷新，补齐默认模型与设备
-    if (
-      serviceState.selectedDevice != null &&
-      serviceState.selectedModel != null &&
-      serviceState.status != null
-    ) {
-      await refreshServiceStatus();
-    } else {
-      await refreshServiceData();
-    }
-    if (serviceState.status?.state !== "running") return;
-    await startTestRecording();
-  } finally {
-    if (executionPending) {
-      // 已进入完成通知时为空操作；未命中、回放失败或通知关闭时在此清空执行态
-      await commands.finishDirectiveExecution().failed((failure) => {
-        reportCommandFailure("[service] directive execution finish failed", failure);
-      });
-    }
-    directiveBusy = false;
-  }
+  });
 }
 
 /** 托盘状态同步事件名（与 Rust 侧 `features::tray::TRAY_STATE_CHANGED_EVENT` 同字面量） */
@@ -853,9 +826,7 @@ export async function listenShortcutVoice(): Promise<void> {
  * 切换中或识别中直接忽略（防重入）。
  */
 export async function handleShortcutTrigger(): Promise<void> {
-  if (voiceBusy || directiveBusy || serviceState.switching || serviceState.recognizing) return;
-  voiceBusy = true;
-  try {
+  await shortcutCoordinator.run("voice", shortcutGuardSnapshot(), async () => {
     if (serviceState.recording) {
       const result = await stopAndTranscribe();
       if (!result) return;
@@ -881,9 +852,7 @@ export async function handleShortcutTrigger(): Promise<void> {
     }
     if (serviceState.status?.state !== "running") return;
     await startTestRecording();
-  } finally {
-    voiceBusy = false;
-  }
+  });
 }
 
 /** 按配置输出识别文本；降级或失败时提示用户（文本仍保留在回显区）。 成功返回后端报告（含实际通道，供历史记录回填），失败返回 `null`。 */

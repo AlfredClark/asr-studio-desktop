@@ -189,6 +189,7 @@
           {#if suggestFailed}
             <p class="text-xs text-destructive">{m.lexicon_pinyin_suggest_failed()}</p>
           {/if}
+          <p class="text-xs text-muted-foreground">{m.pinyin_suggestion_hint()}</p>
         </label>
         <div class="flex items-center gap-3">
           <div class="flex min-w-0 flex-1 flex-col gap-1 text-sm">

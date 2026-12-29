@@ -90,9 +90,89 @@ static RECORDING_ACTIVE: AtomicBool = AtomicBool::new(false);
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 static MAIN_THREAD_ID: OnceLock<std::thread::ThreadId> = OnceLock::new();
 
-/// 菜单刷新串行锁：后台刷新线程与事件路径并发时保证同一时刻只替换一次菜单
+/// 菜单刷新合并门闩纯状态：空闲启动；运行中只标记待刷新，当前轮结束后补跑一轮
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-static MENU_REFRESH_LOCK: Mutex<()> = Mutex::new(());
+#[derive(Debug, Default, PartialEq, Eq)]
+struct RefreshGate {
+    running: bool,
+    pending: bool,
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+impl RefreshGate {
+    const fn new() -> Self {
+        Self {
+            running: false,
+            pending: false,
+        }
+    }
+
+    /// 请求一轮刷新：返回真表示由本次调用启动；运行中只标记待刷新（合并）
+    const fn request(&mut self) -> bool {
+        if self.running {
+            self.pending = true;
+            false
+        } else {
+            self.running = true;
+            true
+        }
+    }
+
+    /// 当前轮完成：有待刷新则保持运行并返回真（补跑一次），否则释放门闩
+    const fn finish_pass(&mut self) -> bool {
+        if self.pending {
+            self.pending = false;
+            true
+        } else {
+            self.running = false;
+            false
+        }
+    }
+
+    /// 异常收尾：释放门闩，避免一次 panic 让后续刷新永久合并丢弃
+    const fn abort(&mut self) {
+        self.running = false;
+        self.pending = false;
+    }
+}
+
+/// 菜单刷新合并门闩：同一时刻只有一轮刷新在跑步，并发请求合并为待刷新标记
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+static REFRESH_GATE: Mutex<RefreshGate> = Mutex::new(RefreshGate::new());
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn lock_refresh_gate() -> std::sync::MutexGuard<'static, RefreshGate> {
+    REFRESH_GATE.lock().unwrap_or_else(|poison| {
+        log::error!("tray refresh gate lock poisoned, continuing with recovered gate");
+        poison.into_inner()
+    })
+}
+
+/// 抢占刷新起点：空闲返回真（本次负责跑），运行中只登记待刷新并返回假
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn request_refresh() -> bool {
+    lock_refresh_gate().request()
+}
+
+/// 本轮结束：有待刷新则继续补跑一轮，否则释放门闩
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn finish_refresh_pass() -> bool {
+    lock_refresh_gate().finish_pass()
+}
+
+/// 刷新线程 panic 兜底：释放门闩，避免后续刷新被永久阻塞
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+struct RefreshPanicGuard;
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+impl Drop for RefreshPanicGuard {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            lock_refresh_gate().abort();
+            log::error!("tray menu refresh panicked, releasing refresh gate");
+        }
+    }
+}
 
 /// 构建托盘图标：菜单文案按当前运行时语言生成；开关只控制显隐，图标常驻。
 /// 托盘构建失败仅记日志（窗口照常可用，托盘相关入口自动降级为空操作）。
@@ -236,9 +316,15 @@ pub fn set_visible(app: &AppHandle, visible: bool) {
     }
 }
 
-/// 用业务层回调重建托盘菜单快照；托盘不存在或回调未注册时静默跳过
+/// 用业务层回调重建托盘菜单快照；托盘不存在或回调未注册时静默跳过。
+///
+/// 合并门闩保证不重入刷新：空闲请求启动一轮；刷新进行中只登记待刷新，当前轮结束后补跑一次。
+/// 主线程调用转交后台线程并立即返回，绝不阻塞主线程。
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub fn refresh_menu(app: &AppHandle) {
+    if !request_refresh() {
+        return;
+    }
     // 托盘 API 会阻塞等待主线程执行；已在主线程时转交后台线程，避免自锁
     if MAIN_THREAD_ID
         .get()
@@ -247,21 +333,31 @@ pub fn refresh_menu(app: &AppHandle) {
         let app = app.clone();
         if let Err(err) = std::thread::Builder::new()
             .name("tray-menu-refresh".into())
-            .spawn(move || refresh_menu_now(&app))
+            .spawn(move || run_refresh_worker(&app))
         {
             log::warn!("failed to spawn tray menu refresh thread: {err:#}");
+            lock_refresh_gate().abort();
         }
         return;
     }
-    refresh_menu_now(app);
+    run_refresh_worker(app);
+}
+
+/// 刷新循环：每轮结束检查合并标记，有待刷新则再跑一轮；panic 由门闩守卫兜底释放
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn run_refresh_worker(app: &AppHandle) {
+    let _panic_guard = RefreshPanicGuard;
+    loop {
+        refresh_menu_now(app);
+        if !finish_refresh_pass() {
+            break;
+        }
+    }
 }
 
 /// 实际重建并安装菜单快照：调用方不得持有主线程（见 `refresh_menu`）
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn refresh_menu_now(app: &AppHandle) {
-    let _guard = MENU_REFRESH_LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let Some(tray) = app.tray_by_id(TRAY_ID) else {
         return;
     };
@@ -272,11 +368,11 @@ fn refresh_menu_now(app: &AppHandle) {
         Ok(TrayMenuUpdate::InPlace) => {}
         Ok(TrayMenuUpdate::Replace(menu)) => {
             if let Err(err) = tray.set_menu(Some(menu)) {
-                log::warn!("failed to apply rebuilt tray menu: {err:#}");
+                log::warn!("failed to apply rebuilt tray menu via set_menu: {err:#}");
             }
         }
         Err(err) => {
-            log::warn!("failed to refresh tray menu: {err:#}");
+            log::warn!("failed to build tray menu during refresh: {err:#}");
         }
     }
     apply_recording_state(app, RECORDING_ACTIVE.load(Ordering::Relaxed));
@@ -323,6 +419,61 @@ pub fn set_recording_state(app: &AppHandle, active: bool) {
 /// 移动端无系统托盘：以下皆为空操作，保证 `config` 副作用调用方无需 `cfg` 分支
 #[cfg(any(target_os = "android", target_os = "ios"))]
 pub fn setup(_app: &tauri::App) {}
+
+#[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
+mod tests {
+    use super::RefreshGate;
+
+    #[test]
+    fn refresh_gate_runs_when_idle() {
+        let mut gate = RefreshGate::new();
+        assert!(gate.request());
+        assert!(gate.running);
+        assert!(!gate.pending);
+        assert!(!gate.finish_pass());
+        assert!(!gate.running);
+        // 释放后可再次启动空闲刷新
+        assert!(gate.request());
+    }
+
+    #[test]
+    fn refresh_gate_coalesces_requests_while_running() {
+        let mut gate = RefreshGate::new();
+        assert!(gate.request());
+        assert!(!gate.request());
+        assert!(!gate.request());
+        assert!(gate.pending);
+        // 当前轮结束后只补跑一次，多个请求合并为一个标记
+        assert!(gate.finish_pass());
+        assert!(gate.running);
+        assert!(!gate.pending);
+        assert!(!gate.finish_pass());
+        assert!(!gate.running);
+    }
+
+    #[test]
+    fn refresh_gate_handles_request_during_rerun() {
+        let mut gate = RefreshGate::new();
+        assert!(gate.request());
+        assert!(!gate.request());
+        assert!(gate.finish_pass());
+        // 补跑期间的新请求再次合并，结束后再补跑一轮
+        assert!(!gate.request());
+        assert!(gate.finish_pass());
+        assert!(!gate.finish_pass());
+    }
+
+    #[test]
+    fn refresh_gate_abort_releases_stuck_state() {
+        let mut gate = RefreshGate::new();
+        assert!(gate.request());
+        assert!(!gate.request());
+        gate.abort();
+        assert!(!gate.running);
+        assert!(!gate.pending);
+        assert!(gate.request());
+    }
+}
 
 /// 移动端无系统托盘：以下皆为空操作，保证 `config` 副作用调用方无需 `cfg` 分支
 #[cfg(any(target_os = "android", target_os = "ios"))]

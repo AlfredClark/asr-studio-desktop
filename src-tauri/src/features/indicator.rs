@@ -168,56 +168,220 @@ static OVERLAY_AVAILABLE: AtomicBool = AtomicBool::new(false);
 static OVERLAY_READY: AtomicBool = AtomicBool::new(false);
 static WORKER_STARTED: OnceLock<()> = OnceLock::new();
 
-/// 短暂通知状态：类型、文本与过期时间；过期后保留文本直到浮窗完成隐藏
-struct NoticeState {
+/// 短暂通知展示项：类型、文本与过期时间；过期后保留文本直到浮窗完成隐藏
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct NoticeEntry {
     kind: IndicatorNoticeKind,
     text: String,
     expires_at: Instant,
 }
 
-static NOTICE_STATE: Mutex<Option<NoticeState>> = Mutex::new(None);
-/// 忙碌期间暂存的快捷收录通知：单槽、最新覆盖，待周期结束后补发
-static PENDING_QUICK_NOTICE: Mutex<Option<String>> = Mutex::new(None);
-
-/// 通知状态锁：毒化时恢复内部值，避免单次 panic 使通知永久失效
-fn notice_state() -> std::sync::MutexGuard<'static, Option<NoticeState>> {
-    NOTICE_STATE
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+/// 通知开关快照：纯状态转换只读入参，不直接访问全局配置
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct NoticeSwitches {
+    quick_lexicon: bool,
+    directive: bool,
 }
 
-/// 待显示快捷收录通知锁：与 `notice_state` 保持先通知后待显示的固定加锁顺序
-fn pending_quick_notice() -> std::sync::MutexGuard<'static, Option<String>> {
-    PENDING_QUICK_NOTICE
+impl NoticeSwitches {
+    const fn kind_enabled(self, kind: IndicatorNoticeKind) -> bool {
+        match kind {
+            IndicatorNoticeKind::QuickLexicon => self.quick_lexicon,
+            IndicatorNoticeKind::Directive | IndicatorNoticeKind::DirectiveMissed => self.directive,
+        }
+    }
+}
+
+/// 通知状态转换输入快照：当前原始活动、开关、时长与时间输入
+#[derive(Debug, Clone, Copy)]
+struct NoticeContext {
+    raw_activity: IndicatorActivity,
+    service_active: bool,
+    switches: NoticeSwitches,
+    duration: Duration,
+    now: Instant,
+}
+
+impl NoticeContext {
+    fn expires_at(self) -> Instant {
+        self.now + self.duration
+    }
+}
+
+/// 通知协调器纯状态：当前通知 + 忙碌期暂存的快捷收录通知
+#[derive(Debug, Default, PartialEq, Eq)]
+struct NoticeCoordinator {
+    notice: Option<NoticeEntry>,
+    pending_quick: Option<String>,
+}
+
+impl NoticeCoordinator {
+    const fn new() -> Self {
+        Self {
+            notice: None,
+            pending_quick: None,
+        }
+    }
+
+    fn clear_notice(&mut self) {
+        self.notice = None;
+    }
+
+    fn clear_pending(&mut self) {
+        self.pending_quick = None;
+    }
+
+    fn reset(&mut self) {
+        self.clear_notice();
+        self.clear_pending();
+    }
+
+    /// 当前通知副本：供快照读取
+    fn display_notice(&self) -> Option<IndicatorNotice> {
+        self.notice.as_ref().map(|notice| IndicatorNotice {
+            kind: notice.kind,
+            text: notice.text.clone(),
+        })
+    }
+
+    /// 当前生效通知是否仍被对应提醒开关允许
+    fn active_notice_enabled(&self, switches: NoticeSwitches) -> bool {
+        self.notice
+            .as_ref()
+            .is_some_and(|notice| switches.kind_enabled(notice.kind))
+    }
+
+    /// 指令执行开始：服务运行且当前空闲 / 通知态时清通知并返回执行态
+    fn begin_directive(
+        &mut self,
+        service_active: bool,
+        raw: IndicatorActivity,
+    ) -> Option<IndicatorActivity> {
+        if !service_active || !matches!(raw, IndicatorActivity::Idle | IndicatorActivity::Notice) {
+            return None;
+        }
+        self.notice = None;
+        Some(IndicatorActivity::ExecutingDirective)
+    }
+
+    /// 显示通知：返回需写入的新原始活动（`None` 表示保持原状）
+    fn show(
+        &mut self,
+        kind: IndicatorNoticeKind,
+        raw_text: &str,
+        ctx: NoticeContext,
+    ) -> Option<IndicatorActivity> {
+        let text = truncate_notice_text(raw_text);
+        let allow_empty = matches!(kind, IndicatorNoticeKind::DirectiveMissed);
+        if (!allow_empty && text.is_empty())
+            || !ctx.service_active
+            || !ctx.switches.kind_enabled(kind)
+        {
+            return None;
+        }
+        if matches!(kind, IndicatorNoticeKind::QuickLexicon)
+            && matches!(
+                ctx.raw_activity,
+                IndicatorActivity::Recording
+                    | IndicatorActivity::Recognizing
+                    | IndicatorActivity::ExecutingDirective
+            )
+        {
+            if !text.is_empty() {
+                self.pending_quick = Some(text);
+            }
+            return None;
+        }
+        if !notice_source_allowed(ctx.raw_activity, kind) {
+            return None;
+        }
+        // 指令类通知优先：接管通知态并丢弃忙碌期间暂存的快捷收录通知
+        if is_directive_notice(kind) || matches!(kind, IndicatorNoticeKind::QuickLexicon) {
+            self.clear_pending();
+        }
+        self.notice = Some(NoticeEntry {
+            kind,
+            text,
+            expires_at: ctx.expires_at(),
+        });
+        Some(IndicatorActivity::Notice)
+    }
+
+    /// 到期或对应提醒开关关闭时结束后台通知态；文本保留到 worker 隐藏会话时再清理
+    fn expire(&self, ctx: NoticeContext) -> Option<IndicatorActivity> {
+        if ctx.raw_activity != IndicatorActivity::Notice {
+            return None;
+        }
+        let should_expire = self.notice.as_ref().is_none_or(|notice| {
+            ctx.now >= notice.expires_at || !ctx.switches.kind_enabled(notice.kind)
+        });
+        should_expire.then_some(IndicatorActivity::Idle)
+    }
+
+    /// 补发待显示的快捷收录通知：仅空闲且开关开启时消费暂存，返回 (是否补发, 新活动)
+    fn promote(&mut self, ctx: NoticeContext) -> (bool, Option<IndicatorActivity>) {
+        if ctx.raw_activity != IndicatorActivity::Idle {
+            return (false, None);
+        }
+        if !ctx.service_active || !ctx.switches.quick_lexicon {
+            self.clear_pending();
+            return (false, None);
+        }
+        let Some(text) = self.pending_quick.take() else {
+            return (false, None);
+        };
+        if text.is_empty() {
+            return (false, None);
+        }
+        self.notice = Some(NoticeEntry {
+            kind: IndicatorNoticeKind::QuickLexicon,
+            text,
+            expires_at: ctx.expires_at(),
+        });
+        (true, Some(IndicatorActivity::Notice))
+    }
+}
+
+/// 通知状态锁：承载当前通知与待显示快捷收录通知；毒化时恢复内部值
+static NOTICE_STATE: Mutex<NoticeCoordinator> = Mutex::new(NoticeCoordinator::new());
+
+fn notice_state() -> std::sync::MutexGuard<'static, NoticeCoordinator> {
+    NOTICE_STATE
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// 清空通知文案与过期状态
 fn clear_notice() {
-    *notice_state() = None;
-}
-
-/// 清空待显示的快捷收录通知
-fn clear_pending_quick_notice() {
-    *pending_quick_notice() = None;
+    notice_state().clear_notice();
 }
 
 /// 当前通知副本
 fn current_notice() -> Option<IndicatorNotice> {
-    notice_state().as_ref().map(|notice| IndicatorNotice {
-        kind: notice.kind,
-        text: notice.text.clone(),
-    })
+    notice_state().display_notice()
 }
 
-/// 某类通知对应的提醒开关是否开启
-fn notice_kind_enabled(kind: IndicatorNoticeKind) -> bool {
-    match kind {
-        IndicatorNoticeKind::QuickLexicon => config::show_quick_lexicon_notice_cached(),
-        IndicatorNoticeKind::Directive | IndicatorNoticeKind::DirectiveMissed => {
-            config::show_directive_notice_cached()
-        }
+/// 当前配置开关快照
+fn current_switches() -> NoticeSwitches {
+    NoticeSwitches {
+        quick_lexicon: config::show_quick_lexicon_notice_cached(),
+        directive: config::show_directive_notice_cached(),
+    }
+}
+
+/// 提醒展示时长
+fn notice_duration() -> Duration {
+    Duration::from_millis(u64::from(config::quick_lexicon_notice_duration_ms_cached()))
+}
+
+/// 按当前原子状态与时间组装纯转换输入
+fn notice_context(raw: IndicatorActivity, now: Instant) -> NoticeContext {
+    NoticeContext {
+        raw_activity: raw,
+        service_active: SERVICE_ACTIVE.load(Ordering::Relaxed),
+        switches: current_switches(),
+        duration: notice_duration(),
+        now,
     }
 }
 
@@ -231,9 +395,7 @@ const fn is_directive_notice(kind: IndicatorNoticeKind) -> bool {
 
 /// 当前生效通知是否仍被对应提醒开关允许
 fn active_notice_enabled() -> bool {
-    notice_state()
-        .as_ref()
-        .is_some_and(|notice| notice_kind_enabled(notice.kind))
+    notice_state().active_notice_enabled(current_switches())
 }
 
 /// 截断通知文本：去首尾空白，超长按字符边界截断并追加省略号
@@ -256,50 +418,14 @@ const fn notice_source_allowed(raw: IndicatorActivity, kind: IndicatorNoticeKind
     }
 }
 
-/// 通用短暂通知：服务运行且对应提醒开关开启时，立即显示或按类型暂存；
-/// 指令执行态仅允许指令类通知接管，快捷收录通知在忙碌期暂存、不抢占浮窗。
+/// 通用短暂通知：只做取上下文 + 加锁 + 调纯转换 + 写回原子活动
 fn show_notice(kind: IndicatorNoticeKind, text: &str) {
-    let text = truncate_notice_text(text);
-    let allow_empty = matches!(kind, IndicatorNoticeKind::DirectiveMissed);
-    if (!allow_empty && text.is_empty())
-        || !SERVICE_ACTIVE.load(Ordering::Relaxed)
-        || !notice_kind_enabled(kind)
-    {
-        return;
+    let raw = current_raw_activity();
+    let ctx = notice_context(raw, Instant::now());
+    let mut state = notice_state();
+    if let Some(activity) = state.show(kind, text, ctx) {
+        set_raw_activity(activity);
     }
-    let raw = IndicatorActivity::from_u8(RAW_ACTIVITY.load(Ordering::Relaxed));
-    if matches!(kind, IndicatorNoticeKind::QuickLexicon)
-        && matches!(
-            raw,
-            IndicatorActivity::Recording
-                | IndicatorActivity::Recognizing
-                | IndicatorActivity::ExecutingDirective
-        )
-    {
-        let mut pending = pending_quick_notice();
-        if !text.is_empty() {
-            *pending = Some(text);
-        }
-        drop(pending);
-        return;
-    }
-    let mut notice = notice_state();
-    if !notice_source_allowed(raw, kind) {
-        return;
-    }
-    // 指令类通知优先：接管通知态并丢弃忙碌期间暂存的快捷收录通知
-    if is_directive_notice(kind) || matches!(kind, IndicatorNoticeKind::QuickLexicon) {
-        clear_pending_quick_notice();
-    }
-    let duration =
-        Duration::from_millis(u64::from(config::quick_lexicon_notice_duration_ms_cached()));
-    *notice = Some(NoticeState {
-        kind,
-        text,
-        expires_at: Instant::now() + duration,
-    });
-    set_raw_activity(IndicatorActivity::Notice);
-    drop(notice);
 }
 
 /// 快捷收录结果通知
@@ -319,44 +445,23 @@ pub fn show_directive_missed_notice(text: &str) {
 
 /// 将待显示的快捷收录通知转为正常通知：仅在空闲且已离开录音→识别宽限期时调用
 fn promote_pending_quick_notice(now: Instant) -> bool {
-    let mut notice = notice_state();
-    if IndicatorActivity::from_u8(RAW_ACTIVITY.load(Ordering::Relaxed)) != IndicatorActivity::Idle {
-        return false;
+    let raw = current_raw_activity();
+    let ctx = notice_context(raw, now);
+    let (promoted, activity) = notice_state().promote(ctx);
+    if let Some(activity) = activity {
+        set_raw_activity(activity);
     }
-    if !SERVICE_ACTIVE.load(Ordering::Relaxed) || !config::show_quick_lexicon_notice_cached() {
-        clear_pending_quick_notice();
-        return false;
-    }
-    let Some(text) = pending_quick_notice().take() else {
-        return false;
-    };
-    if text.is_empty() {
-        return false;
-    }
-    let duration =
-        Duration::from_millis(u64::from(config::quick_lexicon_notice_duration_ms_cached()));
-    *notice = Some(NoticeState {
-        kind: IndicatorNoticeKind::QuickLexicon,
-        text,
-        expires_at: now + duration,
-    });
-    set_raw_activity(IndicatorActivity::Notice);
-    drop(notice);
-    true
+    promoted
 }
 
-/// 到期或对应提醒开关关闭时结束后台通知态；文本保留到 worker 隐藏会话时再清理
+/// 到期或对应提醒开关关闭时结束后台通知态；只读判断后写回原子状态
 fn expire_notice_if_due(now: Instant) {
-    let notice = notice_state();
-    let raw = IndicatorActivity::from_u8(RAW_ACTIVITY.load(Ordering::Relaxed));
-    let should_expire = raw == IndicatorActivity::Notice
-        && (notice
-            .as_ref()
-            .is_none_or(|state| now >= state.expires_at || !notice_kind_enabled(state.kind)));
-    if should_expire {
-        set_raw_activity(IndicatorActivity::Idle);
+    let raw = current_raw_activity();
+    let ctx = notice_context(raw, now);
+    let action = notice_state().expire(ctx);
+    if let Some(activity) = action {
+        set_raw_activity(activity);
     }
-    drop(notice);
 }
 
 /// 规则化电平：非有限值回落 0，并夹到 0..1
@@ -378,6 +483,11 @@ fn current_level() -> f32 {
     f32::from_bits(LEVEL_BITS.load(Ordering::Relaxed))
 }
 
+/// 读取原始活动状态
+fn current_raw_activity() -> IndicatorActivity {
+    IndicatorActivity::from_u8(RAW_ACTIVITY.load(Ordering::Relaxed))
+}
+
 /// 写入原始活动状态
 fn set_raw_activity(activity: IndicatorActivity) {
     RAW_ACTIVITY.store(activity.as_u8(), Ordering::Relaxed);
@@ -385,70 +495,53 @@ fn set_raw_activity(activity: IndicatorActivity) {
 
 /// 重置活动状态与电平（活动结束/服务停止）
 fn reset_activity() {
-    *notice_state() = None;
-    clear_pending_quick_notice();
+    notice_state().reset();
     set_raw_activity(IndicatorActivity::Idle);
     LEVEL_BITS.store(0, Ordering::Relaxed);
 }
 
 /// 指令转写完成后进入执行态：仅在服务运行且当前空闲/通知态时生效，避免覆盖进行中的录音或识别
 pub fn begin_directive_execution() {
-    if !SERVICE_ACTIVE.load(Ordering::Relaxed) {
-        return;
+    let service_active = SERVICE_ACTIVE.load(Ordering::Relaxed);
+    let raw = current_raw_activity();
+    let mut state = notice_state();
+    if let Some(activity) = state.begin_directive(service_active, raw) {
+        set_raw_activity(activity);
     }
-    let mut notice = notice_state();
-    let raw = IndicatorActivity::from_u8(RAW_ACTIVITY.load(Ordering::Relaxed));
-    if !matches!(raw, IndicatorActivity::Idle | IndicatorActivity::Notice) {
-        return;
-    }
-    *notice = None;
-    set_raw_activity(IndicatorActivity::ExecutingDirective);
-    drop(notice);
 }
 
 /// 结束执行态：仅在仍为执行态时回到空闲，已进入完成通知时保持不动
 pub fn finish_directive_execution() {
-    if IndicatorActivity::from_u8(RAW_ACTIVITY.load(Ordering::Relaxed))
-        == IndicatorActivity::ExecutingDirective
-    {
+    if current_raw_activity() == IndicatorActivity::ExecutingDirective {
         set_raw_activity(IndicatorActivity::Idle);
     }
 }
 
 /// 开始录音钩子：进入 `Recording`、清空旧电平与未完成通知
 pub fn on_recording_started() {
-    let mut notice = notice_state();
-    *notice = None;
-    clear_pending_quick_notice();
+    notice_state().reset();
     LEVEL_BITS.store(0, Ordering::Relaxed);
     set_raw_activity(IndicatorActivity::Recording);
-    drop(notice);
 }
 
 /// 停止录音钩子：仅从 `Recording` 回到 `Idle`（不误清识别态）
 pub fn on_recording_stopped() {
     LEVEL_BITS.store(0, Ordering::Relaxed);
-    if IndicatorActivity::from_u8(RAW_ACTIVITY.load(Ordering::Relaxed))
-        == IndicatorActivity::Recording
-    {
+    if current_raw_activity() == IndicatorActivity::Recording {
         set_raw_activity(IndicatorActivity::Idle);
     }
 }
 
 /// 识别开始：清除未完成通知并进入识别态
 fn on_recognizing_started(kind: IndicatorRecognitionKind) {
-    let mut notice = notice_state();
-    *notice = None;
+    notice_state().clear_notice();
     RECOGNIZING_KIND.store(kind.as_u8(), Ordering::Relaxed);
     set_raw_activity(IndicatorActivity::Recognizing);
-    drop(notice);
 }
 
 /// 识别结束：仅从 `Recognizing` 回到 `Idle`
 fn on_recognizing_stopped() {
-    if IndicatorActivity::from_u8(RAW_ACTIVITY.load(Ordering::Relaxed))
-        == IndicatorActivity::Recognizing
-    {
+    if current_raw_activity() == IndicatorActivity::Recognizing {
         set_raw_activity(IndicatorActivity::Idle);
     }
 }
@@ -1185,41 +1278,291 @@ mod tests {
         assert!(!hide_grace_applies(IndicatorActivity::Idle));
     }
 
+    fn test_switches(quick: bool, directive: bool) -> NoticeSwitches {
+        NoticeSwitches {
+            quick_lexicon: quick,
+            directive,
+        }
+    }
+
+    fn test_context(raw: IndicatorActivity) -> NoticeContext {
+        NoticeContext {
+            raw_activity: raw,
+            service_active: true,
+            switches: test_switches(true, true),
+            duration: Duration::from_secs(2),
+            now: Instant::now(),
+        }
+    }
+
     #[test]
     fn pending_quick_notice_waits_for_busy_cycle_and_grace() {
-        // 空闲可补发；录音/识别/执行中不补发
-        assert!(pending_notice_can_promote(
-            IndicatorActivity::Idle,
-            IndicatorActivity::Idle,
-            false
-        ));
-        assert!(!pending_notice_can_promote(
+        // 表驱动：空闲可补发；录音/识别/执行中不补发；宽限期内不提前冒出
+        let cases = [
+            (
+                IndicatorActivity::Idle,
+                IndicatorActivity::Idle,
+                false,
+                true,
+            ),
+            (
+                IndicatorActivity::Recording,
+                IndicatorActivity::Recording,
+                false,
+                false,
+            ),
+            (
+                IndicatorActivity::Idle,
+                IndicatorActivity::Recording,
+                true,
+                false,
+            ),
+            (
+                IndicatorActivity::Idle,
+                IndicatorActivity::Recognizing,
+                true,
+                false,
+            ),
+            (
+                IndicatorActivity::Idle,
+                IndicatorActivity::Recognizing,
+                false,
+                true,
+            ),
+            (
+                IndicatorActivity::Idle,
+                IndicatorActivity::ExecutingDirective,
+                false,
+                true,
+            ),
+        ];
+        for (raw, last_non_idle, in_grace, expected) in cases {
+            assert_eq!(
+                pending_notice_can_promote(raw, last_non_idle, in_grace),
+                expected,
+                "raw={raw:?} last={last_non_idle:?} grace={in_grace}"
+            );
+        }
+    }
+
+    #[test]
+    fn notice_coordinator_stages_quick_notice_while_busy() {
+        let cases = [
             IndicatorActivity::Recording,
-            IndicatorActivity::Recording,
-            false
-        ));
-        // 录音→识别宽限期内不提前冒出快捷收录通知
-        assert!(!pending_notice_can_promote(
-            IndicatorActivity::Idle,
-            IndicatorActivity::Recording,
-            true
-        ));
-        assert!(!pending_notice_can_promote(
-            IndicatorActivity::Idle,
             IndicatorActivity::Recognizing,
-            true
-        ));
-        // 宽限期结束或执行态收尾后可补发
-        assert!(pending_notice_can_promote(
-            IndicatorActivity::Idle,
-            IndicatorActivity::Recognizing,
-            false
-        ));
-        assert!(pending_notice_can_promote(
-            IndicatorActivity::Idle,
             IndicatorActivity::ExecutingDirective,
-            false
-        ));
+        ];
+        for raw in cases {
+            let mut coordinator = NoticeCoordinator::new();
+            let activity = coordinator.show(
+                IndicatorNoticeKind::QuickLexicon,
+                " 收录词条 ",
+                test_context(raw),
+            );
+            assert_eq!(activity, None, "raw={raw:?}");
+            assert_eq!(coordinator.pending_quick.as_deref(), Some("收录词条"));
+            assert!(coordinator.notice.is_none());
+        }
+    }
+
+    #[test]
+    fn notice_coordinator_shows_immediately_when_idle_and_clears_pending() {
+        for raw in [IndicatorActivity::Idle, IndicatorActivity::Notice] {
+            let mut coordinator = NoticeCoordinator::new();
+            coordinator.pending_quick = Some("旧暂存".to_owned());
+            let activity = coordinator.show(
+                IndicatorNoticeKind::QuickLexicon,
+                "新收录",
+                test_context(raw),
+            );
+            assert_eq!(activity, Some(IndicatorActivity::Notice), "raw={raw:?}");
+            assert_eq!(coordinator.pending_quick, None);
+            let notice = coordinator.notice.as_ref().expect("notice set");
+            assert_eq!(notice.kind, IndicatorNoticeKind::QuickLexicon);
+            assert_eq!(notice.text, "新收录");
+        }
+    }
+
+    #[test]
+    fn notice_coordinator_directive_notice_clears_pending_and_respects_switch() {
+        // 指令通知开启：执行态接管并清空忙碌暂存
+        let mut coordinator = NoticeCoordinator::new();
+        coordinator.pending_quick = Some("待补发".to_owned());
+        let activity = coordinator.show(
+            IndicatorNoticeKind::Directive,
+            "打开记事本",
+            test_context(IndicatorActivity::ExecutingDirective),
+        );
+        assert_eq!(activity, Some(IndicatorActivity::Notice));
+        assert_eq!(coordinator.pending_quick, None);
+        assert_eq!(
+            coordinator.notice.as_ref().map(|notice| notice.kind),
+            Some(IndicatorNoticeKind::Directive)
+        );
+
+        // 指令提醒关闭：不覆盖暂存；后续空闲空闲（快捷提醒开启）仍可补发
+        let mut coordinator = NoticeCoordinator::new();
+        coordinator.show(
+            IndicatorNoticeKind::QuickLexicon,
+            "待补发",
+            test_context(IndicatorActivity::Recording),
+        );
+        let mut ctx = test_context(IndicatorActivity::ExecutingDirective);
+        ctx.switches = test_switches(true, false);
+        assert_eq!(
+            coordinator.show(IndicatorNoticeKind::Directive, "打开记事本", ctx),
+            None
+        );
+        assert_eq!(coordinator.pending_quick.as_deref(), Some("待补发"));
+        assert!(coordinator.notice.is_none());
+
+        let mut promote_ctx = test_context(IndicatorActivity::Idle);
+        promote_ctx.now += Duration::from_millis(500);
+        let (promoted, activity) = coordinator.promote(promote_ctx);
+        assert!(promoted);
+        assert_eq!(activity, Some(IndicatorActivity::Notice));
+        let notice = coordinator.notice.as_ref().expect("promoted notice");
+        assert_eq!(notice.kind, IndicatorNoticeKind::QuickLexicon);
+        assert_eq!(notice.text, "待补发");
+    }
+
+    #[test]
+    fn notice_coordinator_promote_only_on_idle_and_enabled() {
+        let base = Instant::now();
+        let cases = [
+            (
+                IndicatorActivity::Recording,
+                true,
+                true,
+                "残留",
+                false,
+                Some("残留"),
+            ),
+            (IndicatorActivity::Idle, false, true, "停服", false, None),
+            // 快捷收录开关关闭：清空暂存且不补发
+            (IndicatorActivity::Idle, true, false, "关闭", false, None),
+            (IndicatorActivity::Idle, true, true, "补发", true, None),
+        ];
+        for (raw, service_active, quick_enabled, text, expected_promoted, expected_pending) in cases
+        {
+            let mut coordinator = NoticeCoordinator::new();
+            coordinator.pending_quick = Some(text.to_owned());
+            let ctx = NoticeContext {
+                raw_activity: raw,
+                service_active,
+                switches: test_switches(quick_enabled, true),
+                duration: Duration::from_secs(2),
+                now: base,
+            };
+            let (promoted, activity) = coordinator.promote(ctx);
+            assert_eq!(promoted, expected_promoted, "case text={text}");
+            assert_eq!(
+                activity,
+                expected_promoted.then_some(IndicatorActivity::Notice),
+                "case text={text}"
+            );
+            assert_eq!(
+                coordinator.pending_quick.as_deref(),
+                expected_pending,
+                "case text={text}"
+            );
+        }
+    }
+
+    #[test]
+    fn notice_coordinator_expire_table() {
+        let now = Instant::now();
+        let fresh = NoticeEntry {
+            kind: IndicatorNoticeKind::QuickLexicon,
+            text: "通知".to_owned(),
+            expires_at: now + Duration::from_secs(2),
+        };
+        let expired = NoticeEntry {
+            expires_at: now,
+            ..fresh.clone()
+        };
+        let cases = [
+            (
+                IndicatorActivity::Notice,
+                Some(fresh.clone()),
+                now,
+                test_switches(true, true),
+                None,
+            ),
+            (
+                IndicatorActivity::Notice,
+                Some(fresh.clone()),
+                now + Duration::from_secs(3),
+                test_switches(true, true),
+                Some(IndicatorActivity::Idle),
+            ),
+            (
+                IndicatorActivity::Notice,
+                Some(fresh),
+                now,
+                test_switches(false, true),
+                Some(IndicatorActivity::Idle),
+            ),
+            (
+                IndicatorActivity::Recording,
+                Some(expired),
+                now + Duration::from_secs(3),
+                test_switches(true, true),
+                None,
+            ),
+        ];
+        for (raw, notice, at, switches, expected) in cases {
+            let coordinator = NoticeCoordinator {
+                notice,
+                pending_quick: None,
+            };
+            let ctx = NoticeContext {
+                raw_activity: raw,
+                service_active: true,
+                switches,
+                duration: Duration::from_secs(2),
+                now: at,
+            };
+            assert_eq!(coordinator.expire(ctx), expected);
+        }
+    }
+
+    #[test]
+    fn lifecycle_hooks_clear_notice_and_pending() {
+        let _guard = STATE_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for hook in ["new_recording", "service_stopped"] {
+            {
+                let mut state = notice_state();
+                state.notice = Some(NoticeEntry {
+                    kind: IndicatorNoticeKind::Directive,
+                    text: "旧通知".to_owned(),
+                    expires_at: Instant::now() + Duration::from_secs(2),
+                });
+                state.pending_quick = Some("待补发".to_owned());
+            }
+            SERVICE_ACTIVE.store(true, Ordering::Relaxed);
+            set_raw_activity(IndicatorActivity::Notice);
+            match hook {
+                "new_recording" => on_recording_started(),
+                _ => on_service_stopped(),
+            }
+            let state = notice_state();
+            assert!(state.notice.is_none(), "hook={hook}");
+            assert!(state.pending_quick.is_none(), "hook={hook}");
+            drop(state);
+            assert_eq!(
+                current_raw_activity(),
+                if hook == "new_recording" {
+                    IndicatorActivity::Recording
+                } else {
+                    IndicatorActivity::Idle
+                }
+            );
+        }
+        SERVICE_ACTIVE.store(false, Ordering::Relaxed);
+        LEVEL_BITS.store(0, Ordering::Relaxed);
     }
 
     #[test]
@@ -1234,7 +1577,7 @@ mod tests {
         let _guard = STATE_LOCK
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        *notice_state() = None;
+        notice_state().reset();
         set_raw_activity(IndicatorActivity::Idle);
         SERVICE_ACTIVE.store(true, Ordering::Relaxed);
 
@@ -1264,7 +1607,7 @@ mod tests {
         );
 
         set_raw_activity(IndicatorActivity::Idle);
-        *notice_state() = None;
+        notice_state().reset();
         SERVICE_ACTIVE.store(false, Ordering::Relaxed);
     }
 

@@ -12,8 +12,9 @@ use tauri_plugin_store::StoreExt;
 pub const DIRECTIVES_FILE: &str = "directives.json";
 /// 指令文件内的唯一数据键
 const KEY_DATA: &str = "data";
-/// 指令结构版本：首版为 `1`，容错指数引入后为 `2`，插入文本引入后为 `3`
-pub const DIRECTIVES_SCHEMA_VERSION: u32 = 3;
+/// 指令结构版本：首版为 `1`，容错指数引入后为 `2`，插入文本引入后为 `3`，
+/// `4` 起迁移“单引号 / 单书名号”等旧拼音建议
+pub const DIRECTIVES_SCHEMA_VERSION: u32 = 4;
 /// 触发间隔上下界：毫秒，落盘时钳制，触发回放时逐事件等待
 pub const INTERVAL_MS_MIN: u32 = 0;
 /// 触发间隔上下界：毫秒，落盘时钳制，触发回放时逐事件等待
@@ -114,10 +115,29 @@ pub fn load_data(app: &tauri::AppHandle) -> DirectivesData {
     let Some(raw) = store.get(KEY_DATA) else {
         return DirectivesData::default();
     };
-    serde_json::from_value(raw).unwrap_or_else(|err| {
+    let mut data = serde_json::from_value(raw).unwrap_or_else(|err| {
         log::warn!("failed to parse {DIRECTIVES_FILE}, falling back to empty: {err:#}");
         DirectivesData::default()
-    })
+    });
+    migrate_data(&mut data);
+    data
+}
+
+/// 存量触发拼音迁移：仅当落盘拼音等于旧建议值时改写，手改值保持不变；版本已到即跳过（幂等）
+fn migrate_data(data: &mut DirectivesData) -> bool {
+    if data.version >= DIRECTIVES_SCHEMA_VERSION {
+        return false;
+    }
+    for directive in &mut data.directives {
+        if let Some(next) = crate::cores::pinyin_text::upgraded_suggestion(
+            &directive.trigger_text,
+            &directive.trigger_pinyin,
+        ) {
+            directive.trigger_pinyin = next;
+        }
+    }
+    data.version = DIRECTIVES_SCHEMA_VERSION;
+    true
 }
 
 /// 读-改-写事务：持锁加载、应用变更、整体写回；调用方在闭包里做校验与变异
@@ -194,5 +214,44 @@ mod tests {
             insert_text: None,
         }]);
         assert_ne!(first, second);
+    }
+
+    #[test]
+    fn migrate_rewrites_only_legacy_trigger_pinyin_idempotently() {
+        let mut data = DirectivesData {
+            version: 3,
+            directives: vec![
+                Directive {
+                    id: "d1".to_owned(),
+                    name: "单引号".to_owned(),
+                    trigger_text: "单引号".to_owned(),
+                    trigger_pinyin: "shan yin hao".to_owned(),
+                    enabled: true,
+                    interval_ms: 50,
+                    tolerance: 0,
+                    actions: Vec::new(),
+                    insert_text: None,
+                },
+                Directive {
+                    id: "d2".to_owned(),
+                    name: "自定义".to_owned(),
+                    trigger_text: "单引号".to_owned(),
+                    trigger_pinyin: "zi ding yi".to_owned(),
+                    enabled: true,
+                    interval_ms: 50,
+                    tolerance: 0,
+                    actions: Vec::new(),
+                    insert_text: None,
+                },
+            ],
+        };
+
+        assert!(migrate_data(&mut data));
+        assert_eq!(data.version, DIRECTIVES_SCHEMA_VERSION);
+        assert_eq!(data.directives[0].trigger_pinyin, "dan yin hao");
+        assert_eq!(data.directives[1].trigger_pinyin, "zi ding yi");
+        // 第二次迁移无改动（幂等）
+        assert!(!migrate_data(&mut data));
+        assert_eq!(data.directives[0].trigger_pinyin, "dan yin hao");
     }
 }

@@ -6,6 +6,9 @@
 
 use serde::{Deserialize, Serialize};
 use specta::Type;
+use tauri::image::Image;
+
+use crate::cores::foreground_io;
 
 use super::focus::{FocusKind, check_focus};
 
@@ -49,9 +52,43 @@ pub struct OutputReport {
     pub reason: OutputReason,
 }
 
+/// 剪贴板快照：恢复只支持文本与图片；文件列表 / HTML 等其它格式明确不可恢复
+#[derive(Debug, Clone)]
+pub enum ClipboardSnapshot {
+    /// 纯文本
+    Text(String),
+    /// RGBA 图片（自有数据）
+    Image(Image<'static>),
+    /// 无法读取或不支持的格式
+    Unavailable,
+}
+
+impl ClipboardSnapshot {
+    /// 是否可在输出/抓取结束后恢复
+    pub const fn is_restorable(&self) -> bool {
+        !matches!(self, Self::Unavailable)
+    }
+
+    /// 文本快照内容（图片与不可用返回 `None`）
+    pub fn as_text(&self) -> Option<&str> {
+        match self {
+            Self::Text(text) => Some(text),
+            Self::Image(_) | Self::Unavailable => None,
+        }
+    }
+}
+
 /// 输出识别文本；空文本直接返回剪贴板通道，不做任何事。
 /// 句末标点已在转写阶段剥离（记录与投递同口径），此处不再重复剥离。
+///
+/// 持有进程级前台输入锁：调用方必须在 `spawn_blocking` 内执行。
 pub fn output_text(app: &tauri::AppHandle, text: &str) -> anyhow::Result<OutputReport> {
+    let _guard = foreground_io::lock();
+    output_text_unlocked(app, text)
+}
+
+/// 不加前台输入锁的输出实现：供已持锁的指令文本回放复用，禁止在未持锁的入口直接调用
+pub fn output_text_unlocked(app: &tauri::AppHandle, text: &str) -> anyhow::Result<OutputReport> {
     use crate::cores::config::ShortcutOutput;
 
     if text.trim().is_empty() {
@@ -100,21 +137,22 @@ pub fn output_text(app: &tauri::AppHandle, text: &str) -> anyhow::Result<OutputR
             let config = crate::cores::config::load_config(app);
             let want_restore = config.shortcut_paste_restore;
             let paste_shortcut = config.shortcut_paste_shortcut;
-            // 恢复模式先快照原剪贴板（仅文本；图片等非文本快照失败即放弃恢复，不阻断输出）
+            // 恢复模式先快照原剪贴板（文本或图片；其它格式记日志后放弃恢复，不阻断输出）
             let previous = if want_restore {
-                read_clipboard(app)
+                snapshot_clipboard(app)
             } else {
-                None
+                ClipboardSnapshot::Unavailable
             };
             write_clipboard(app, text)?;
             match paste_from_clipboard(paste_shortcut) {
                 Ok(()) => {
                     // 恢复丢进后台线程：轮询等待约 500ms，串行会拖慢本次命令结算；
-                    // 恢复失败只记日志，不翻转输出结论
-                    if let Some(previous) = previous {
+                    // 后台恢复同样持有前台输入锁，恢复失败只记日志，不翻转输出结论
+                    if want_restore && previous.is_restorable() {
                         let handle = app.clone();
                         let pasted = text.to_owned();
                         std::thread::spawn(move || {
+                            let _guard = foreground_io::lock();
                             restore_clipboard_if_unchanged(&handle, &pasted, &previous);
                         });
                     }
@@ -137,7 +175,7 @@ pub fn output_text(app: &tauri::AppHandle, text: &str) -> anyhow::Result<OutputR
     }
 }
 
-/// 写系统剪贴板；后端直写，不经前端
+/// 写系统剪贴板文本；后端直写，不经前端
 pub fn write_clipboard(app: &tauri::AppHandle, text: &str) -> anyhow::Result<()> {
     use anyhow::Context;
     use tauri_plugin_clipboard_manager::ClipboardExt;
@@ -148,24 +186,103 @@ pub fn write_clipboard(app: &tauri::AppHandle, text: &str) -> anyhow::Result<()>
     Ok(())
 }
 
-/// 读系统剪贴板纯文本；非文本或读取失败返回 `None`（调用方放弃恢复，不阻断输出）
-pub fn read_clipboard(app: &tauri::AppHandle) -> Option<String> {
+/// 读取剪贴板原始文本结果：保留错误信息供快照选择记录不支持格式
+fn try_read_clipboard_text(app: &tauri::AppHandle) -> Result<String, String> {
     use tauri_plugin_clipboard_manager::ClipboardExt;
 
-    match app.clipboard().read_text() {
+    app.clipboard().read_text().map_err(|err| err.to_string())
+}
+
+/// 读系统剪贴板纯文本；非文本或读取失败返回 `None`（调用方放弃恢复，不阻断输出）
+pub fn read_clipboard(app: &tauri::AppHandle) -> Option<String> {
+    match try_read_clipboard_text(app) {
         Ok(previous) => Some(previous),
         Err(err) => {
-            log::debug!("skipping clipboard restore: previous content unreadable: {err:#}");
+            log::debug!("clipboard text unavailable: {err}");
             None
         }
     }
+}
+
+/// 纯快照选择：文本优先；文本读取失败时尝试图片；都失败即不可用并记录原因
+fn select_clipboard_snapshot(
+    text: Result<String, String>,
+    read_image: impl FnOnce() -> Result<Image<'static>, String>,
+) -> ClipboardSnapshot {
+    match text {
+        Ok(text) => ClipboardSnapshot::Text(text),
+        Err(text_error) => match read_image() {
+            Ok(image) => ClipboardSnapshot::Image(image),
+            Err(image_error) => {
+                log::info!(
+                    "clipboard snapshot unavailable: only text and image restore are supported \
+                     (file lists, HTML and other formats are not restored); \
+                     text error: {text_error}; image error: {image_error}"
+                );
+                ClipboardSnapshot::Unavailable
+            }
+        },
+    }
+}
+
+/// 快照当前剪贴板：支持文本与图片，其它格式记录日志后返回不可用
+pub fn snapshot_clipboard(app: &tauri::AppHandle) -> ClipboardSnapshot {
+    use tauri_plugin_clipboard_manager::ClipboardExt;
+
+    let text = try_read_clipboard_text(app);
+    select_clipboard_snapshot(text, || {
+        app.clipboard()
+            .read_image()
+            .map(Image::to_owned)
+            .map_err(|err| err.to_string())
+    })
+}
+
+/// 写回剪贴板快照：文本 / 图片分别调用插件 API，不支持格式为空操作
+pub fn restore_clipboard_snapshot(
+    app: &tauri::AppHandle,
+    snapshot: &ClipboardSnapshot,
+) -> anyhow::Result<()> {
+    use anyhow::Context;
+    use tauri_plugin_clipboard_manager::ClipboardExt;
+
+    match snapshot {
+        ClipboardSnapshot::Text(text) => write_clipboard(app, text),
+        ClipboardSnapshot::Image(image) => {
+            app.clipboard()
+                .write_image(image)
+                .context("failed to restore clipboard image")?;
+            Ok(())
+        }
+        ClipboardSnapshot::Unavailable => Ok(()),
+    }
+}
+
+/// 是否写回快照的纯判定：不可用快照不恢复；原文本与本次输出相同无需写回；
+/// 当前剪贴板仍是本次输出文本才恢复，用户中途复制即让路
+pub fn should_restore_clipboard_snapshot(
+    snapshot: &ClipboardSnapshot,
+    pasted: &str,
+    current_text: Option<&str>,
+) -> bool {
+    if !snapshot.is_restorable() {
+        return false;
+    }
+    if snapshot.as_text() == Some(pasted) {
+        return false;
+    }
+    current_text == Some(pasted)
 }
 
 /// 粘贴成功后按需恢复原剪贴板：轮询代替一次睡满（50ms×10，上限 500ms），
 /// 用户中途复制即提前让路；500ms 内无人动剪贴板才写回；
 /// 慢应用（Electron / 远程桌面）消费粘贴更久，宁可多等也不早覆盖；
 /// 恢复失败只记日志，不翻转输出结论
-fn restore_clipboard_if_unchanged(app: &tauri::AppHandle, pasted: &str, previous: &str) {
+fn restore_clipboard_if_unchanged(
+    app: &tauri::AppHandle,
+    pasted: &str,
+    previous: &ClipboardSnapshot,
+) {
     /// 恢复等待总时长：给目标应用留足消费粘贴的时间
     const RESTORE_WAIT_MS: u64 = 500;
     /// 轮询步长：用户复制即提前退出，不必每次都等满
@@ -179,10 +296,11 @@ fn restore_clipboard_if_unchanged(app: &tauri::AppHandle, pasted: &str, previous
             return;
         }
     }
-    if !should_restore_clipboard(Some(pasted), pasted, previous) {
+    let current = read_clipboard(app);
+    if !should_restore_clipboard_snapshot(previous, pasted, current.as_deref()) {
         return;
     }
-    if let Err(err) = write_clipboard(app, previous) {
+    if let Err(err) = restore_clipboard_snapshot(app, previous) {
         log::warn!("failed to restore previous clipboard content: {err:#}");
     }
 }
@@ -196,15 +314,6 @@ pub fn strip_trailing_punct<'a>(text: &'a str, set: &str) -> &'a str {
         Some(last) if set.contains(last) => &text[..text.len() - last.len_utf8()],
         _ => text,
     }
-}
-
-/// 是否写回原剪贴板的纯判定：原内容与本次相同无需写回；
-/// 当前已被用户覆盖则让路，只有“仍是本次文本”才恢复
-fn should_restore_clipboard(current: Option<&str>, pasted: &str, previous: &str) -> bool {
-    if previous == pasted {
-        return false;
-    }
-    current == Some(pasted)
 }
 
 // 键盘模拟句柄缓存：`Enigo::new` 每次初始化约毫秒级，线程内复用；
@@ -399,26 +508,60 @@ mod tests {
         assert_eq!(strip_trailing_punct("", "，。！"), "");
     }
 
+    fn image_snapshot() -> ClipboardSnapshot {
+        ClipboardSnapshot::Image(Image::new_owned(vec![255, 0, 0, 255], 1, 1))
+    }
+
     #[test]
-    fn restore_only_when_current_still_holds_pasted_text() {
-        assert!(should_restore_clipboard(
-            Some("识别文本"),
+    fn snapshot_selection_prefers_text_then_image_then_unavailable() {
+        let image = || Ok(Image::new_owned(vec![1, 2, 3, 4], 1, 1));
+        let text = select_clipboard_snapshot(Ok("文本".to_owned()), image);
+        assert!(matches!(text, ClipboardSnapshot::Text(ref value) if value == "文本"));
+
+        let image_snapshot = select_clipboard_snapshot(Err("no text".to_owned()), image);
+        assert!(matches!(image_snapshot, ClipboardSnapshot::Image(_)));
+
+        let unavailable =
+            select_clipboard_snapshot(Err("no text".to_owned()), || Err("no image".to_owned()));
+        assert!(matches!(unavailable, ClipboardSnapshot::Unavailable));
+    }
+
+    #[test]
+    fn restore_decision_covers_text_image_and_overwrite() {
+        let previous_text = ClipboardSnapshot::Text("原来的剪贴板".to_owned());
+        assert!(should_restore_clipboard_snapshot(
+            &previous_text,
             "识别文本",
-            "原来的剪贴板"
+            Some("识别文本")
         ));
         // 原内容与本次相同：无需写回
-        assert!(!should_restore_clipboard(
-            Some("识别文本"),
+        assert!(!should_restore_clipboard_snapshot(
+            &ClipboardSnapshot::Text("识别文本".to_owned()),
             "识别文本",
-            "识别文本"
+            Some("识别文本")
         ));
-        // 用户中途复制了新内容：让路不覆盖
-        assert!(!should_restore_clipboard(
-            Some("用户新复制"),
+        // 原剪贴板是图片：未被用户覆盖时恢复图片
+        assert!(should_restore_clipboard_snapshot(
+            &image_snapshot(),
             "识别文本",
-            "原来的剪贴板"
+            Some("识别文本")
         ));
-        // 剪贴板不可读：放弃恢复
-        assert!(!should_restore_clipboard(None, "识别文本", "原来的剪贴板"));
+        // 用户中途复制了新内容：让路不覆盖（图片快照同样）
+        assert!(!should_restore_clipboard_snapshot(
+            &image_snapshot(),
+            "识别文本",
+            Some("用户新复制")
+        ));
+        // 剪贴板不可读 / 原快照不可用：放弃恢复
+        assert!(!should_restore_clipboard_snapshot(
+            &previous_text,
+            "识别文本",
+            None
+        ));
+        assert!(!should_restore_clipboard_snapshot(
+            &ClipboardSnapshot::Unavailable,
+            "识别文本",
+            Some("识别文本")
+        ));
     }
 }

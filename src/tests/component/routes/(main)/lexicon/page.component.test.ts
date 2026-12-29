@@ -306,6 +306,15 @@ describe("词库页", () => {
     expect(screen.queryByText("成长")).toBeNull();
   });
 
+  it("词条编辑器显示拼音仅供参考提示", async () => {
+    const user = userEvent.setup();
+    await renderReady();
+
+    await user.click(screen.getByRole("button", { name: "New entry" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText(m.pinyin_suggestion_hint())).not.toBeNull();
+  });
+
   it("新建词条弹窗保存调命令", async () => {
     const user = userEvent.setup();
     await renderReady();

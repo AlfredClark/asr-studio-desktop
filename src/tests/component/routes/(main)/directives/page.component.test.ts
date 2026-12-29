@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/svelte";
 import userEvent from "@testing-library/user-event";
 import type { Directive } from "#libs/commands/types";
+import { m } from "#libs/i18n/paraglide/messages";
 import Page from "../../../../../routes/(main)/directives/+page.svelte";
 
 // bits-ui 组件在 jsdom 下缺失的浏览器 API，就地补齐（同词库页测试）。
@@ -404,6 +405,18 @@ describe("指令页", () => {
       expect(error?.textContent).toContain("Record at least one key event");
     });
     expect(updateMock).not.toHaveBeenCalled();
+  });
+
+  it("指令编辑器显示拼音仅供参考提示", async () => {
+    const user = userEvent.setup();
+    await renderReady();
+
+    const row = screen
+      .getByRole("button", { name: "记事本" })
+      .closest("div[role=listitem]") as HTMLElement;
+    await user.click(within(row).getByRole("button", { name: "Edit" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText(m.pinyin_suggestion_hint())).not.toBeNull();
   });
 
   it("编辑模式触发文本单向联动拼音", async () => {

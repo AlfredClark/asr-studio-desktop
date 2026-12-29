@@ -73,8 +73,8 @@ enum ServiceBackend {
     },
     /// 用户本机的 `sherpa-onnx-offline-websocket-server` 进程
     External {
-        /// 服务监听端口（本机回环）
-        port: u16,
+        /// WebSocket 端点 URL（本机模式为 `ws://127.0.0.1:{port}`，预留远程服务入口）
+        endpoint: String,
         /// 就绪前快照报 `Starting`，就绪后报 `Running`
         ready: bool,
     },
@@ -263,6 +263,7 @@ async fn start_external(app: &tauri::AppHandle, model_id: &str) -> anyhow::Resul
     let program = crate::cores::config::load_service_server_path(app);
     crate::features::external::validate_program(&program)?;
     let port = crate::cores::config::load_service_port(app);
+    let endpoint = crate::features::external::local_endpoint(port);
     let threads =
         crate::features::external::resolve_threads(crate::cores::config::load_service_threads(app));
     let provider = crate::cores::config::load_service_provider(app);
@@ -277,7 +278,10 @@ async fn start_external(app: &tauri::AppHandle, model_id: &str) -> anyhow::Resul
             model_id: spec.id,
             display_name: spec.display_name,
             load_ms: 0,
-            backend: ServiceBackend::External { port, ready: false },
+            backend: ServiceBackend::External {
+                endpoint: endpoint.clone(),
+                ready: false,
+            },
             busy: false,
             generation,
         });
@@ -317,7 +321,8 @@ async fn start_external(app: &tauri::AppHandle, model_id: &str) -> anyhow::Resul
     );
     let started = std::time::Instant::now();
     if let Err(err) =
-        crate::features::external::spawn_and_wait_ready(&program, &args, port, &log_path).await
+        crate::features::external::spawn_and_wait_ready(&program, &args, port, &endpoint, &log_path)
+            .await
     {
         clear_placeholder_and_refresh(app, generation);
         return Err(err);
@@ -582,8 +587,8 @@ enum DecodeSlot {
         recognizer: sherpa_onnx::OfflineRecognizer,
         stream_language: Option<&'static str>,
     },
-    /// 外部服务占位，连同代际号与回环端口一起交调用方
-    External { generation: u64, port: u16 },
+    /// 外部服务占位，连同代际号与 WebSocket 端点一起交调用方
+    External { generation: u64, endpoint: String },
 }
 
 /// 取出解码位：服务未运行、启动中、已有转写占用三种情况错误各异，
@@ -612,7 +617,7 @@ fn take_decode_slot() -> anyhow::Result<DecodeSlot> {
                     anyhow::bail!(SERVICE_STARTING_MESSAGE);
                 }
             }
-            ServiceBackend::External { port, ready } => {
+            ServiceBackend::External { endpoint, ready } => {
                 if !*ready {
                     anyhow::bail!(SERVICE_STARTING_MESSAGE);
                 }
@@ -622,7 +627,7 @@ fn take_decode_slot() -> anyhow::Result<DecodeSlot> {
                 service.busy = true;
                 DecodeSlot::External {
                     generation: service.generation,
-                    port: *port,
+                    endpoint: endpoint.clone(),
                 }
             }
         },
@@ -812,9 +817,10 @@ async fn transcribe_file_inner(
             )
             .await
         }
-        DecodeSlot::External { generation, port } => {
-            transcribe_external(app, &canonical, generation, port, post_process).await
-        }
+        DecodeSlot::External {
+            generation,
+            endpoint,
+        } => transcribe_external(app, &canonical, generation, endpoint, post_process).await,
     }
 }
 
@@ -879,15 +885,17 @@ async fn transcribe_internal(
     outcome.map(|result| post_process_result(app, result))
 }
 
-/// 外部模式转写：经本机回环 `ws` 取文本，再套同一后处理链；
+/// 外部模式转写：经 WebSocket 端点取文本，再套同一后处理链；
 ///
-/// 取消/超时口径与内部模式一致（取消 200ms 内响应、超时按常量），忙位按代清理
+/// 取消/超时口径与内部模式一致（取消 200ms 内响应、超时按常量），忙位按代清理；
+/// 与内部 ONNX 的分离等待不同，外部网络任务可通知取消：置位信号后等待其关闭连接退出，
+/// 退出超时直接 abort，避免任务与 `busy` 长期残留。
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 async fn transcribe_external(
     app: &tauri::AppHandle,
     path: &std::path::Path,
     generation: u64,
-    port: u16,
+    endpoint: String,
     post_process: bool,
 ) -> anyhow::Result<TranscribeResult> {
     use anyhow::Context;
@@ -895,29 +903,23 @@ async fn transcribe_external(
     // 进入解码等待即清掉陈旧取消（停服务残留的置位不应误杀下一次转写）
     take_transcribe_cancel();
     let owned = path.to_owned();
-    let mut task =
-        tokio::spawn(async move { crate::features::external::decode_file(port, &owned).await });
+    let (cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
+    let mut task = tokio::spawn(async move {
+        crate::features::external::decode_file_cancellable(&endpoint, &owned, cancel_rx).await
+    });
     let deadline = std::time::Instant::now()
         .checked_add(std::time::Duration::from_secs(TRANSCRIBE_TIMEOUT_SECS))
         .unwrap_or_else(std::time::Instant::now);
-    let decoded = loop {
+    let outcome = loop {
         tokio::select! {
-            join = &mut task => {
-                break join.context("transcribe task failed")??;
-            }
+            join = &mut task => break join,
             () = tokio::time::sleep(std::time::Duration::from_millis(TRANSCRIBE_CANCEL_POLL_MS)) => {
                 if take_transcribe_cancel() {
-                    tokio::spawn(async move {
-                        let _ = task.await;
-                        clear_busy(generation);
-                    });
+                    cancel_external_task(&cancel_tx, &mut task, generation).await;
                     return Err(anyhow::anyhow!(TRANSCRIBE_CANCELLED_MESSAGE));
                 }
                 if std::time::Instant::now() >= deadline {
-                    tokio::spawn(async move {
-                        let _ = task.await;
-                        clear_busy(generation);
-                    });
+                    cancel_external_task(&cancel_tx, &mut task, generation).await;
                     return Err(busy_or_stopped_error()).context(format!(
                         "transcription timed out after {TRANSCRIBE_TIMEOUT_SECS}s"
                     ));
@@ -925,8 +927,9 @@ async fn transcribe_external(
             }
         }
     };
-    // 占位释放：按代清忙；期间被停止则槽已空，清忙为无操作
+    // 占位释放：按代清忙（成功与失败路径都释放）；期间被停止则槽已空，清忙为无操作
     clear_busy(generation);
+    let decoded = outcome.context("transcribe task failed")??;
     let result = TranscribeResult {
         text: decoded.text,
         audio_sec: decoded.audio_sec,
@@ -937,6 +940,26 @@ async fn transcribe_external(
         return Ok(result);
     }
     Ok(post_process_result(app, result))
+}
+
+/// 取消 / 超时外部网络任务：置位取消信号 → 限时等待其关闭连接退出 → 超时 abort → 清忙位
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+async fn cancel_external_task(
+    cancel_tx: &tokio::sync::watch::Sender<bool>,
+    task: &mut tokio::task::JoinHandle<anyhow::Result<crate::features::external::ExternalDecode>>,
+    generation: u64,
+) {
+    let _ = cancel_tx.send(true);
+    let exit_timeout =
+        std::time::Duration::from_millis(crate::features::external::TASK_EXIT_TIMEOUT_MS);
+    if tokio::time::timeout(exit_timeout, &mut *task)
+        .await
+        .is_err()
+    {
+        task.abort();
+        let _ = task.await;
+    }
+    clear_busy(generation);
 }
 
 /// 后处理纯编排：先剥原始句末标点，再词库替换，最后数字转换；片段随替换链路自然对齐
