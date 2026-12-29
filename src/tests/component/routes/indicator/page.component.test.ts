@@ -110,6 +110,15 @@ describe("悬浮指示页", () => {
     });
   });
 
+  it("快照为执行态时显示正在执行指令", async () => {
+    stubSnapshot(snapshot({ activity: "executing_directive" }));
+    render(Page);
+
+    await waitFor(() => {
+      expect(screen.getByText("Executing directive…")).not.toBeNull();
+    });
+  });
+
   it("通知态显示收录结果文案", async () => {
     stubSnapshot(
       snapshot({

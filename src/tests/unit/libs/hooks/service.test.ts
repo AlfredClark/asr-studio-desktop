@@ -51,6 +51,8 @@ vi.mock("#libs/commands", () => ({
     isShortcutRegistered: vi.fn(),
     quickAddSelectionToLexicon: vi.fn(),
     replayDirective: vi.fn(),
+    beginDirectiveExecution: vi.fn(),
+    finishDirectiveExecution: vi.fn(),
     notifyDirectiveExecuted: vi.fn(),
     updateConfig: vi.fn(),
     getConfig: vi.fn(),
@@ -210,6 +212,12 @@ beforeEach(() => {
   );
   mocked.replayDirective.mockReturnValue(
     fakeCommand({ status: "ok", data: { executed: 4, output: null } }) as never,
+  );
+  mocked.beginDirectiveExecution.mockReturnValue(
+    fakeCommand({ status: "ok", data: null }) as never,
+  );
+  mocked.finishDirectiveExecution.mockReturnValue(
+    fakeCommand({ status: "ok", data: null }) as never,
   );
   mocked.notifyDirectiveExecuted.mockReturnValue(
     fakeCommand({ status: "ok", data: null }) as never,
@@ -849,9 +857,15 @@ describe("指令触发", () => {
 
     expect(mocked.transcribeFileRaw).toHaveBeenCalledWith("/records/a.wav");
     expect(mocked.transcribeFile).not.toHaveBeenCalled();
+    // 转写成功后先进入执行态再刷新/匹配；完成通知后 finally 仍调用 finish（后端为空操作）
+    expect(mocked.beginDirectiveExecution).toHaveBeenCalledOnce();
+    expect(mocked.beginDirectiveExecution.mock.invocationCallOrder[0]).toBeLessThan(
+      refreshDirectivesMock.mock.invocationCallOrder[0],
+    );
     expect(findDirectiveByPinyinMock).toHaveBeenCalled();
     expect(mocked.replayDirective).toHaveBeenCalledWith("d-1");
     expect(mocked.notifyDirectiveExecuted).toHaveBeenCalledWith("打开记事本");
+    expect(mocked.finishDirectiveExecution).toHaveBeenCalledOnce();
     expect(serviceState.history[0]).toMatchObject({ text: "你好", kind: "directive" });
     // 指令展示字段回填：口语拼音、命中标记、命中指令名
     expect(serviceState.history[0]).toMatchObject({
@@ -871,7 +885,10 @@ describe("指令触发", () => {
     await handleDirectiveTrigger();
 
     expect(refreshDirectivesMock).toHaveBeenCalledOnce();
+    expect(mocked.beginDirectiveExecution).toHaveBeenCalledOnce();
+    expect(mocked.finishDirectiveExecution).toHaveBeenCalledOnce();
     expect(mocked.replayDirective).not.toHaveBeenCalled();
+    expect(mocked.notifyDirectiveExecuted).not.toHaveBeenCalled();
     // 未命中仍回填拼音与标记，供记录展示 `文本[拼音][未命中]`
     expect(serviceState.history[0]).toMatchObject({
       spokenPinyin: "ni hao",
@@ -892,6 +909,8 @@ describe("指令触发", () => {
     await handleDirectiveTrigger();
 
     expect(mockedToast.error).toHaveBeenCalledWith(m.service_recognize_failed());
+    expect(mocked.beginDirectiveExecution).not.toHaveBeenCalled();
+    expect(mocked.finishDirectiveExecution).not.toHaveBeenCalled();
     expect(mocked.replayDirective).not.toHaveBeenCalled();
   });
 
@@ -924,7 +943,21 @@ describe("指令触发", () => {
     await handleDirectiveTrigger();
 
     expect(mockedToast.error).toHaveBeenCalledWith(m.directives_replay_failed());
+    expect(mocked.beginDirectiveExecution).toHaveBeenCalledOnce();
+    expect(mocked.finishDirectiveExecution).toHaveBeenCalledOnce();
     expect(mocked.notifyDirectiveExecuted).not.toHaveBeenCalled();
+  });
+
+  it("完成通知接口失败时仍收尾执行态", async () => {
+    runningRecording();
+    findDirectiveByPinyinMock.mockReturnValue({ id: "d-1", name: "打开记事本" } as Directive);
+    mocked.notifyDirectiveExecuted.mockReturnValue(
+      fakeCommand({ status: "error", error: { kind: "Internal", message: "boom" } }) as never,
+    );
+
+    await handleDirectiveTrigger();
+
+    expect(mocked.finishDirectiveExecution).toHaveBeenCalledOnce();
   });
 
   it("服务未运行时直接忽略", async () => {
@@ -935,6 +968,8 @@ describe("指令触发", () => {
     expect(mocked.startRecording).not.toHaveBeenCalled();
     expect(mocked.transcribeFileRaw).not.toHaveBeenCalled();
     expect(mocked.replayDirective).not.toHaveBeenCalled();
+    expect(mocked.beginDirectiveExecution).not.toHaveBeenCalled();
+    expect(mocked.finishDirectiveExecution).not.toHaveBeenCalled();
   });
 });
 

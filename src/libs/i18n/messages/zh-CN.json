@@ -3,6 +3,7 @@
   "indicator_listening": "正在聆听…",
   "indicator_recognizing_text": "正在识别文本…",
   "indicator_recognizing_directive": "正在识别指令…",
+  "indicator_executing_directive": "正在执行指令…",
   "indicator_quick_lexicon_added": "已收录：{text}",
   "indicator_directive_executed": "已执行：{text}",
   "nav_home": "首页",

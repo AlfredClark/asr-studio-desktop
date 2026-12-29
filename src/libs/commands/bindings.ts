@@ -157,6 +157,10 @@ export const commands = {
 	indicatorSnapshot: (options?: InvokeOptions) => typedError<IndicatorSnapshot_Serialize, CommandError>(__TAURI_INVOKE("indicator_snapshot", undefined, options)),
 	/** 悬浮页挂载并完成首次渲染后调用，worker 据此放行首次显示 */
 	indicatorOverlayReady: (options?: InvokeOptions) => typedError<null, CommandError>(__TAURI_INVOKE("indicator_overlay_ready", undefined, options)),
+	/** 指令转写成功后进入执行态：覆盖匹配与回放阶段，避免浮窗先隐藏再显示 */
+	beginDirectiveExecution: (options?: InvokeOptions) => typedError<null, CommandError>(__TAURI_INVOKE("begin_directive_execution", undefined, options)),
+	/** 结束指令执行态：未进入完成通知时清空，已进入通知时保持不动 */
+	finishDirectiveExecution: (options?: InvokeOptions) => typedError<null, CommandError>(__TAURI_INVOKE("finish_directive_execution", undefined, options)),
 	/** 指令回放成功后显示短暂提醒（仅快捷指令触发路径调用；不改变指令回放结果） */
 	notifyDirectiveExecuted: (name: string, options?: InvokeOptions) => typedError<null, CommandError>(__TAURI_INVOKE("notify_directive_executed", { name }, options)),
 };
@@ -740,6 +744,8 @@ export type IndicatorActivity =
 "recording" | 
 /**  正在识别/转写 */
 "recognizing" | 
+/**  正在执行指令（匹配或回放阶段） */
+"executing_directive" | 
 /**  短暂通知（如快捷收录结果） */
 "notice";
 

@@ -3,6 +3,7 @@
   "indicator_listening": "Listening…",
   "indicator_recognizing_text": "Recognizing text…",
   "indicator_recognizing_directive": "Recognizing directive…",
+  "indicator_executing_directive": "Executing directive…",
   "indicator_quick_lexicon_added": "Collected: {text}",
   "indicator_directive_executed": "Executed: {text}",
   "nav_home": "Home",

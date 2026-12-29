@@ -663,10 +663,16 @@ export async function listenDirective(): Promise<void> {
 export async function handleDirectiveTrigger(): Promise<void> {
   if (directiveBusy || serviceState.switching || serviceState.recognizing) return;
   directiveBusy = true;
+  let executionPending = false;
   try {
     if (serviceState.recording) {
       const result = await stopAndTranscribe(true);
       if (result == null) return;
+      // 转写完成后立即进入执行态，覆盖匹配、回放与完成通知，避免浮窗中途隐藏再显示
+      executionPending = true;
+      await commands.beginDirectiveExecution().failed((failure) => {
+        reportCommandFailure("[service] directive execution begin failed", failure);
+      });
       await refreshDirectives();
       const spoken = normalizeDirectivePinyin(await suggestDirectivePinyin(result.text));
       const matched = findDirectiveByPinyin(directiveState.value, spoken, result.text, {
@@ -710,6 +716,12 @@ export async function handleDirectiveTrigger(): Promise<void> {
     if (serviceState.status?.state !== "running") return;
     await startTestRecording();
   } finally {
+    if (executionPending) {
+      // 已进入完成通知时为空操作；未命中、回放失败或通知关闭时在此清空执行态
+      await commands.finishDirectiveExecution().failed((failure) => {
+        reportCommandFailure("[service] directive execution finish failed", failure);
+      });
+    }
     directiveBusy = false;
   }
 }

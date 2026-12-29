@@ -16,6 +16,20 @@ pub fn indicator_overlay_ready() -> CommandResult<()> {
     Ok(())
 }
 
+/// 指令转写成功后进入执行态：覆盖匹配与回放阶段，避免浮窗先隐藏再显示
+#[tauri::command]
+pub fn begin_directive_execution() -> CommandResult<()> {
+    indicator::begin_directive_execution();
+    Ok(())
+}
+
+/// 结束指令执行态：未进入完成通知时清空，已进入通知时保持不动
+#[tauri::command]
+pub fn finish_directive_execution() -> CommandResult<()> {
+    indicator::finish_directive_execution();
+    Ok(())
+}
+
 /// 指令回放成功后显示短暂提醒（仅快捷指令触发路径调用；不改变指令回放结果）
 #[tauri::command]
 #[allow(clippy::needless_pass_by_value)]

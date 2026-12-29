@@ -47,6 +47,8 @@ pub enum IndicatorActivity {
     Recording,
     /// 正在识别/转写
     Recognizing,
+    /// 正在执行指令（匹配或回放阶段）
+    ExecutingDirective,
     /// 短暂通知（如快捷收录结果）
     Notice,
 }
@@ -58,7 +60,8 @@ impl IndicatorActivity {
             Self::Idle => 0,
             Self::Recording => 1,
             Self::Recognizing => 2,
-            Self::Notice => 3,
+            Self::ExecutingDirective => 3,
+            Self::Notice => 4,
         }
     }
 
@@ -67,7 +70,8 @@ impl IndicatorActivity {
         match value {
             1 => Self::Recording,
             2 => Self::Recognizing,
-            3 => Self::Notice,
+            3 => Self::ExecutingDirective,
+            4 => Self::Notice,
             _ => Self::Idle,
         }
     }
@@ -217,7 +221,16 @@ fn truncate_notice_text(text: &str) -> String {
     out
 }
 
-/// 通用短暂通知：仅在服务运行、对应提醒开关开启且当前空闲/通知态时生效；
+/// 通知来源是否允许：空闲/通知态任意通知；指令执行态仅允许指令通知接管
+const fn notice_source_allowed(raw: IndicatorActivity, kind: IndicatorNoticeKind) -> bool {
+    match raw {
+        IndicatorActivity::Idle | IndicatorActivity::Notice => true,
+        IndicatorActivity::ExecutingDirective => matches!(kind, IndicatorNoticeKind::Directive),
+        IndicatorActivity::Recording | IndicatorActivity::Recognizing => false,
+    }
+}
+
+/// 通用短暂通知：仅在服务运行、对应提醒开关开启且来源态允许时生效；
 /// 录音或识别态不抢占、不排队，连续通知直接覆盖并重新计时。
 fn show_notice(kind: IndicatorNoticeKind, text: &str) {
     let text = truncate_notice_text(text);
@@ -226,7 +239,7 @@ fn show_notice(kind: IndicatorNoticeKind, text: &str) {
     }
     let mut notice = notice_state();
     let raw = IndicatorActivity::from_u8(RAW_ACTIVITY.load(Ordering::Relaxed));
-    if !matches!(raw, IndicatorActivity::Idle | IndicatorActivity::Notice) {
+    if !notice_source_allowed(raw, kind) {
         return;
     }
     let duration =
@@ -293,6 +306,30 @@ fn reset_activity() {
     *notice_state() = None;
     set_raw_activity(IndicatorActivity::Idle);
     LEVEL_BITS.store(0, Ordering::Relaxed);
+}
+
+/// 指令转写完成后进入执行态：仅在服务运行且当前空闲/通知态时生效，避免覆盖进行中的录音或识别
+pub fn begin_directive_execution() {
+    if !SERVICE_ACTIVE.load(Ordering::Relaxed) {
+        return;
+    }
+    let mut notice = notice_state();
+    let raw = IndicatorActivity::from_u8(RAW_ACTIVITY.load(Ordering::Relaxed));
+    if !matches!(raw, IndicatorActivity::Idle | IndicatorActivity::Notice) {
+        return;
+    }
+    *notice = None;
+    set_raw_activity(IndicatorActivity::ExecutingDirective);
+    drop(notice);
+}
+
+/// 结束执行态：仅在仍为执行态时回到空闲，已进入完成通知时保持不动
+pub fn finish_directive_execution() {
+    if IndicatorActivity::from_u8(RAW_ACTIVITY.load(Ordering::Relaxed))
+        == IndicatorActivity::ExecutingDirective
+    {
+        set_raw_activity(IndicatorActivity::Idle);
+    }
 }
 
 /// 开始录音钩子：进入 `Recording`、清空旧电平与未完成通知
@@ -525,14 +562,20 @@ impl WorkerState {
     }
 }
 
-/// 按两个独立开关过滤原始活动：录音/识别跟随录音浮窗开关，通知跟随收录提醒开关
+/// 按两个独立开关过滤原始活动：录音/识别/执行跟随录音浮窗开关，通知跟随收录提醒开关
 const fn effective_activity(
     raw: IndicatorActivity,
     recording_enabled: bool,
     notice_enabled: bool,
 ) -> IndicatorActivity {
     match raw {
-        IndicatorActivity::Recording | IndicatorActivity::Recognizing if recording_enabled => raw,
+        IndicatorActivity::Recording
+        | IndicatorActivity::Recognizing
+        | IndicatorActivity::ExecutingDirective
+            if recording_enabled =>
+        {
+            raw
+        }
         IndicatorActivity::Notice if notice_enabled => raw,
         _ => IndicatorActivity::Idle,
     }
@@ -542,6 +585,16 @@ const fn effective_activity(
 const fn is_recording_activity(activity: IndicatorActivity) -> bool {
     matches!(
         activity,
+        IndicatorActivity::Recording
+            | IndicatorActivity::Recognizing
+            | IndicatorActivity::ExecutingDirective
+    )
+}
+
+/// 隐藏宽限期只覆盖录音→识别的短暂空档；执行态与通知结束时不再额外停留
+const fn hide_grace_applies(display: IndicatorActivity) -> bool {
+    matches!(
+        display,
         IndicatorActivity::Recording | IndicatorActivity::Recognizing
     )
 }
@@ -628,8 +681,8 @@ fn worker_loop(app: &tauri::AppHandle) {
         if state.presented {
             let display = state.last_non_idle;
             DISPLAY_ACTIVITY.store(display.as_u8(), Ordering::Relaxed);
-            // 通知按配置时长准时隐藏，不套用录音→识别的衔接宽限期
-            let within_grace = display != IndicatorActivity::Notice
+            // 通知按配置时长准时隐藏；宽限期只覆盖录音→识别衔接
+            let within_grace = hide_grace_applies(display)
                 && now.duration_since(state.last_active_at) < HIDE_GRACE;
             let min_elapsed = state
                 .shown_at
@@ -932,12 +985,15 @@ fn close_overlay(_window: &tauri::WebviewWindow) -> anyhow::Result<()> {
 mod tests {
     use super::*;
 
+    static STATE_LOCK: Mutex<()> = Mutex::new(());
+
     #[test]
     fn activity_roundtrips_through_u8() {
         for activity in [
             IndicatorActivity::Idle,
             IndicatorActivity::Recording,
             IndicatorActivity::Recognizing,
+            IndicatorActivity::ExecutingDirective,
             IndicatorActivity::Notice,
         ] {
             assert_eq!(IndicatorActivity::from_u8(activity.as_u8()), activity);
@@ -975,9 +1031,95 @@ mod tests {
             effective_activity(IndicatorActivity::Notice, true, true),
             IndicatorActivity::Notice
         );
+        // 执行态跟随录音浮窗开关，通知开关不决定其显隐
+        assert_eq!(
+            effective_activity(IndicatorActivity::ExecutingDirective, true, false),
+            IndicatorActivity::ExecutingDirective
+        );
+        assert_eq!(
+            effective_activity(IndicatorActivity::ExecutingDirective, false, true),
+            IndicatorActivity::Idle
+        );
         assert!(is_recording_activity(IndicatorActivity::Recording));
         assert!(is_recording_activity(IndicatorActivity::Recognizing));
+        assert!(is_recording_activity(IndicatorActivity::ExecutingDirective));
         assert!(!is_recording_activity(IndicatorActivity::Notice));
+    }
+
+    #[test]
+    fn notice_source_allows_only_directive_notice_from_execution() {
+        assert!(notice_source_allowed(
+            IndicatorActivity::Idle,
+            IndicatorNoticeKind::QuickLexicon
+        ));
+        assert!(notice_source_allowed(
+            IndicatorActivity::Notice,
+            IndicatorNoticeKind::Directive
+        ));
+        assert!(notice_source_allowed(
+            IndicatorActivity::ExecutingDirective,
+            IndicatorNoticeKind::Directive
+        ));
+        assert!(!notice_source_allowed(
+            IndicatorActivity::ExecutingDirective,
+            IndicatorNoticeKind::QuickLexicon
+        ));
+        assert!(!notice_source_allowed(
+            IndicatorActivity::Recording,
+            IndicatorNoticeKind::Directive
+        ));
+        assert!(!notice_source_allowed(
+            IndicatorActivity::Recognizing,
+            IndicatorNoticeKind::QuickLexicon
+        ));
+    }
+
+    #[test]
+    fn hide_grace_only_covers_recording_and_recognizing() {
+        assert!(hide_grace_applies(IndicatorActivity::Recording));
+        assert!(hide_grace_applies(IndicatorActivity::Recognizing));
+        assert!(!hide_grace_applies(IndicatorActivity::ExecutingDirective));
+        assert!(!hide_grace_applies(IndicatorActivity::Notice));
+        assert!(!hide_grace_applies(IndicatorActivity::Idle));
+    }
+
+    #[test]
+    fn directive_execution_transitions_finish_without_clearing_notice() {
+        let _guard = STATE_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *notice_state() = None;
+        set_raw_activity(IndicatorActivity::Idle);
+        SERVICE_ACTIVE.store(true, Ordering::Relaxed);
+
+        begin_directive_execution();
+        assert_eq!(
+            IndicatorActivity::from_u8(RAW_ACTIVITY.load(Ordering::Relaxed)),
+            IndicatorActivity::ExecutingDirective
+        );
+        finish_directive_execution();
+        assert_eq!(
+            IndicatorActivity::from_u8(RAW_ACTIVITY.load(Ordering::Relaxed)),
+            IndicatorActivity::Idle
+        );
+
+        // 已进入完成通知时 finish 保持不动；空闲时 begin 仍可进入执行态
+        set_raw_activity(IndicatorActivity::Notice);
+        finish_directive_execution();
+        assert_eq!(
+            IndicatorActivity::from_u8(RAW_ACTIVITY.load(Ordering::Relaxed)),
+            IndicatorActivity::Notice
+        );
+        set_raw_activity(IndicatorActivity::Idle);
+        begin_directive_execution();
+        assert_eq!(
+            IndicatorActivity::from_u8(RAW_ACTIVITY.load(Ordering::Relaxed)),
+            IndicatorActivity::ExecutingDirective
+        );
+
+        set_raw_activity(IndicatorActivity::Idle);
+        *notice_state() = None;
+        SERVICE_ACTIVE.store(false, Ordering::Relaxed);
     }
 
     #[test]

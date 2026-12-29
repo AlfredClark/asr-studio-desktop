@@ -50,8 +50,8 @@
     recognizingKind = "text",
     notice = null,
   }: {
-    /** 展示活动态：录音、识别或短暂通知 */
-    activity: "recording" | "recognizing" | "notice";
+    /** 展示活动态：录音、识别、指令执行或短暂通知 */
+    activity: "recording" | "recognizing" | "executing_directive" | "notice";
     /** 最新归一化音频电平（0..1），仅录音态驱动流动波形 */
     level?: number;
     /** 不透明窗口模式：Linux 无合成器透明回退，容器为铺满窗口的矩形 */
@@ -186,6 +186,14 @@
           style:opacity={bar?.opacity.toFixed(3) ?? 0.45}
         ></span>
       {/each}
+    </span>
+  {:else if activity === "executing_directive"}
+    <span
+      class="size-[12px] shrink-0 rounded-full border-2 border-hud-signal-soft border-t-hud-signal motion-safe:animate-spin"
+      aria-hidden="true"
+    ></span>
+    <span class="min-w-0 flex-1 truncate text-[13px] leading-none font-medium">
+      {m.indicator_executing_directive()}
     </span>
   {:else if activity === "notice"}
     <span
