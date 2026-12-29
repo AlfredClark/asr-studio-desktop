@@ -260,30 +260,209 @@ fn escape_menu_text(text: &str) -> String {
     text.replace('&', "&&")
 }
 
-/// 托盘业务菜单构建回调：每次重建按当前配置 / 服务状态 / 录音态生成完整快照
+/// 托盘菜单一次刷新所需的数据快照
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-fn build_menu(app: &AppHandle) -> anyhow::Result<Menu<Wry>> {
+struct TrayMenuModel {
+    models: Vec<ModelChoice>,
+    devices: Vec<AudioDevice>,
+    selected_model: Option<String>,
+    selected_device: Option<String>,
+    status: ServiceState,
+    recording: bool,
+    busy: bool,
+    shortcut_output: ShortcutOutput,
+}
+
+/// 首建菜单后保留的条目句柄：反复刷新只改文案 / 启用态 / 勾选态，不反复 `set_menu`
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+struct TrayMenuHandles {
+    toggle: MenuItem<Wry>,
+    service: MenuItem<Wry>,
+    quit: MenuItem<Wry>,
+    models: Submenu<Wry>,
+    model_items: Vec<(String, CheckMenuItem<Wry>)>,
+    model_placeholder: Option<MenuItem<Wry>>,
+    devices: Submenu<Wry>,
+    device_items: Vec<(String, CheckMenuItem<Wry>)>,
+    device_placeholder: Option<MenuItem<Wry>>,
+    outputs: Submenu<Wry>,
+    output_items: Vec<(ShortcutOutput, CheckMenuItem<Wry>)>,
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+impl TrayMenuHandles {
+    /// 条目集合是否一致：模型 / 设备列表增删或顺序变化才需要重建整棵菜单
+    fn matches_structure(&self, model: &TrayMenuModel) -> bool {
+        self.model_items.len() == model.models.len()
+            && self
+                .model_items
+                .iter()
+                .zip(&model.models)
+                .all(|((id, _), choice)| id == &choice.id)
+            && self.device_items.len() == model.devices.len()
+            && self
+                .device_items
+                .iter()
+                .zip(&model.devices)
+                .all(|((id, _), device)| id == &device.id)
+    }
+}
+
+/// 托盘菜单句柄缓存：与 `cores::tray` 的首次 setup 及后续刷新共用
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn menu_handles() -> &'static Mutex<Option<TrayMenuHandles>> {
+    static HANDLES: OnceLock<Mutex<Option<TrayMenuHandles>>> = OnceLock::new();
+    HANDLES.get_or_init(|| Mutex::new(None))
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn load_menu_model(app: &AppHandle) -> TrayMenuModel {
     let config = config::load_config(app);
     let models = load_model_choices(app);
     let devices = load_device_choices();
-    let status = asr::status();
-    let recording = audio::is_recording();
-    let busy = ACTION_BUSY.load(Ordering::Acquire);
     let selected_model = resolve_selected_model(&config.service_selected_model, &models);
     let selected_device = resolve_selected_device(&config.service_selected_device, &devices);
+    TrayMenuModel {
+        models,
+        devices,
+        selected_model,
+        selected_device,
+        status: asr::status().state,
+        recording: audio::is_recording(),
+        busy: ACTION_BUSY.load(Ordering::Acquire),
+        shortcut_output: config.shortcut_output,
+    }
+}
 
-    let service = build_service_item(app, status.state, busy, selected_model.is_some())?;
-    let models_submenu =
-        build_models_submenu(app, &models, selected_model.as_deref(), status.state, busy)?;
-    let devices_submenu =
-        build_devices_submenu(app, &devices, selected_device.as_deref(), recording)?;
-    let outputs_submenu = build_outputs_submenu(app, config.shortcut_output)?;
+/// 服务启停项文案与启用态：启动中显示“正在启动…”并禁用，运行中显示关闭服务
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn service_item_state(state: ServiceState, busy: bool, has_model: bool) -> (String, bool) {
+    match state {
+        ServiceState::Starting => (t!("tray.starting_service").to_string(), false),
+        ServiceState::Running => (t!("tray.stop_service").to_string(), !busy),
+        ServiceState::Stopped => (t!("tray.start_service").to_string(), !busy && has_model),
+    }
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn output_options() -> [(ShortcutOutput, String); 3] {
+    [
+        (ShortcutOutput::Paste, t!("tray.output_paste").to_string()),
+        (
+            ShortcutOutput::Clipboard,
+            t!("tray.output_clipboard").to_string(),
+        ),
+        (ShortcutOutput::Ime, t!("tray.output_ime").to_string()),
+    ]
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn device_label(device: &AudioDevice) -> String {
+    if device.id == DEFAULT_DEVICE_ID {
+        t!("tray.device_system_default").to_string()
+    } else {
+        escape_menu_text(&device.name)
+    }
+}
+
+/// 首次创建托盘菜单时保存条目句柄，供后续原地更新
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn build_menu(app: &AppHandle) -> anyhow::Result<Menu<Wry>> {
+    let model = load_menu_model(app);
+    let (menu, handles) = build_menu_from_model(app, &model)?;
+    *lock_or_recover(menu_handles()) = Some(handles);
+    Ok(menu)
+}
+
+/// 托盘业务菜单刷新回调：条目集合不变时原地更新，仅模型/设备列表变化时重建
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn refresh_menu(app: &AppHandle) -> anyhow::Result<crate::cores::tray::TrayMenuUpdate> {
+    let model = load_menu_model(app);
+    let structure_matches = {
+        let guard = lock_or_recover(menu_handles());
+        guard
+            .as_ref()
+            .is_some_and(|handles| handles.matches_structure(&model))
+    };
+    if structure_matches {
+        let guard = lock_or_recover(menu_handles());
+        if let Some(handles) = guard.as_ref() {
+            update_menu_handles(handles, &model)?;
+            return Ok(crate::cores::tray::TrayMenuUpdate::InPlace);
+        }
+    }
+    let (menu, handles) = build_menu_from_model(app, &model)?;
+    *lock_or_recover(menu_handles()) = Some(handles);
+    Ok(crate::cores::tray::TrayMenuUpdate::Replace(menu))
+}
+
+/// 原地刷新全部动态条目：文案、启用态与勾选态
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn update_menu_handles(handles: &TrayMenuHandles, model: &TrayMenuModel) -> anyhow::Result<()> {
+    handles.toggle.set_text(t!("tray.toggle"))?;
+    handles.quit.set_text(t!("tray.quit"))?;
+    let (service_text, service_enabled) =
+        service_item_state(model.status, model.busy, model.selected_model.is_some());
+    handles.service.set_text(service_text)?;
+    handles.service.set_enabled(service_enabled)?;
+
+    let transitioning = model.busy || model.status == ServiceState::Starting;
+    handles.models.set_text(t!("tray.models"))?;
+    handles
+        .models
+        .set_enabled(!transitioning && !model.models.is_empty())?;
+    if let Some(placeholder) = handles.model_placeholder.as_ref() {
+        placeholder.set_text(t!("tray.no_models"))?;
+    }
+    for ((_, item), choice) in handles.model_items.iter().zip(&model.models) {
+        item.set_text(escape_menu_text(&choice.display_name))?;
+        item.set_enabled(!transitioning)?;
+        item.set_checked(model.selected_model.as_deref() == Some(choice.id.as_str()))?;
+    }
+
+    handles.devices.set_text(t!("tray.devices"))?;
+    handles
+        .devices
+        .set_enabled(!model.recording && !model.devices.is_empty())?;
+    if let Some(placeholder) = handles.device_placeholder.as_ref() {
+        placeholder.set_text(t!("tray.no_devices"))?;
+    }
+    for ((_, item), device) in handles.device_items.iter().zip(&model.devices) {
+        item.set_text(device_label(device))?;
+        item.set_enabled(!model.recording)?;
+        item.set_checked(model.selected_device.as_deref() == Some(device.id.as_str()))?;
+    }
+
+    handles.outputs.set_text(t!("tray.outputs"))?;
+    let options = output_options();
+    for ((_, item), (output, label)) in handles.output_items.iter().zip(options) {
+        item.set_text(label)?;
+        item.set_enabled(true)?;
+        item.set_checked(output == model.shortcut_output)?;
+    }
+    Ok(())
+}
+
+/// 首次建菜单或列表结构变化时构建完整菜单，并返回条目句柄
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn build_menu_from_model(
+    app: &AppHandle,
+    model: &TrayMenuModel,
+) -> anyhow::Result<(Menu<Wry>, TrayMenuHandles)> {
+    let (service_text, service_enabled) =
+        service_item_state(model.status, model.busy, model.selected_model.is_some());
+    let service = MenuItemBuilder::with_id(MENU_SERVICE_TOGGLE, service_text)
+        .enabled(service_enabled)
+        .build(app)?;
+    let (models_submenu, model_items, model_placeholder) = build_models_submenu(app, model)?;
+    let (devices_submenu, device_items, device_placeholder) = build_devices_submenu(app, model)?;
+    let (outputs_submenu, output_items) = build_outputs_submenu(app, model.shortcut_output)?;
     let toggle =
         MenuItemBuilder::with_id(crate::cores::tray::MENU_TOGGLE, t!("tray.toggle")).build(app)?;
     let quit =
         MenuItemBuilder::with_id(crate::cores::tray::MENU_QUIT, t!("tray.quit")).build(app)?;
 
-    Ok(MenuBuilder::new(app)
+    let menu = MenuBuilder::new(app)
         .item(&toggle)
         .separator()
         .item(&service)
@@ -291,46 +470,49 @@ fn build_menu(app: &AppHandle) -> anyhow::Result<Menu<Wry>> {
         .items(&[&models_submenu, &devices_submenu, &outputs_submenu])
         .separator()
         .item(&quit)
-        .build()?)
-}
-
-/// 服务启停项：启动中显示“正在启动…”并禁用，运行中显示关闭服务
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-fn build_service_item(
-    app: &AppHandle,
-    state: ServiceState,
-    busy: bool,
-    has_model: bool,
-) -> anyhow::Result<MenuItem<Wry>> {
-    let (text, enabled) = match state {
-        ServiceState::Starting => (t!("tray.starting_service").to_string(), false),
-        ServiceState::Running => (t!("tray.stop_service").to_string(), !busy),
-        ServiceState::Stopped => (t!("tray.start_service").to_string(), !busy && has_model),
+        .build()?;
+    let handles = TrayMenuHandles {
+        toggle,
+        service,
+        quit,
+        models: models_submenu,
+        model_items,
+        model_placeholder,
+        devices: devices_submenu,
+        device_items,
+        device_placeholder,
+        outputs: outputs_submenu,
+        output_items,
     };
-    Ok(MenuItemBuilder::with_id(MENU_SERVICE_TOGGLE, text)
-        .enabled(enabled)
-        .build(app)?)
+    Ok((menu, handles))
 }
 
 /// 模型二级菜单：就绪模型带勾选当前项；切换中禁用
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[allow(clippy::type_complexity)]
 fn build_models_submenu(
     app: &AppHandle,
-    models: &[ModelChoice],
-    selected: Option<&str>,
-    state: ServiceState,
-    busy: bool,
-) -> anyhow::Result<Submenu<Wry>> {
-    let transitioning = busy || state == ServiceState::Starting;
+    model: &TrayMenuModel,
+) -> anyhow::Result<(
+    Submenu<Wry>,
+    Vec<(String, CheckMenuItem<Wry>)>,
+    Option<MenuItem<Wry>>,
+)> {
+    let transitioning = model.busy || model.status == ServiceState::Starting;
     let builder = SubmenuBuilder::with_id(app, SUBMENU_MODELS_ID, t!("tray.models"))
-        .enabled(!transitioning && !models.is_empty());
-    if models.is_empty() {
+        .enabled(!transitioning && !model.models.is_empty());
+    if model.models.is_empty() {
         let placeholder = MenuItemBuilder::new(t!("tray.no_models"))
             .enabled(false)
             .build(app)?;
-        return Ok(builder.item(&placeholder).build()?);
+        return Ok((
+            builder.item(&placeholder).build()?,
+            Vec::new(),
+            Some(placeholder),
+        ));
     }
-    let items: Vec<CheckMenuItem<Wry>> = models
+    let items: Vec<CheckMenuItem<Wry>> = model
+        .models
         .iter()
         .map(|choice| {
             CheckMenuItem::with_id(
@@ -338,7 +520,7 @@ fn build_models_submenu(
                 format!("{MENU_MODEL_PREFIX}{}", choice.id),
                 escape_menu_text(&choice.display_name),
                 !transitioning,
-                selected == Some(choice.id.as_str()),
+                model.selected_model.as_deref() == Some(choice.id.as_str()),
                 None::<&str>,
             )
         })
@@ -347,39 +529,49 @@ fn build_models_submenu(
         .iter()
         .map(|item| item as &dyn IsMenuItem<Wry>)
         .collect();
-    Ok(builder.items(&refs).build()?)
+    let submenu = builder.items(&refs).build()?;
+    let pairs = model
+        .models
+        .iter()
+        .map(|choice| choice.id.clone())
+        .zip(items)
+        .collect();
+    Ok((submenu, pairs, None))
 }
 
 /// 设备二级菜单：录音中整组禁用；当前设备带勾选
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[allow(clippy::type_complexity)]
 fn build_devices_submenu(
     app: &AppHandle,
-    devices: &[AudioDevice],
-    selected: Option<&str>,
-    recording: bool,
-) -> anyhow::Result<Submenu<Wry>> {
+    model: &TrayMenuModel,
+) -> anyhow::Result<(
+    Submenu<Wry>,
+    Vec<(String, CheckMenuItem<Wry>)>,
+    Option<MenuItem<Wry>>,
+)> {
     let builder = SubmenuBuilder::with_id(app, SUBMENU_DEVICES_ID, t!("tray.devices"))
-        .enabled(!recording && !devices.is_empty());
-    if devices.is_empty() {
+        .enabled(!model.recording && !model.devices.is_empty());
+    if model.devices.is_empty() {
         let placeholder = MenuItemBuilder::new(t!("tray.no_devices"))
             .enabled(false)
             .build(app)?;
-        return Ok(builder.item(&placeholder).build()?);
+        return Ok((
+            builder.item(&placeholder).build()?,
+            Vec::new(),
+            Some(placeholder),
+        ));
     }
-    let items: Vec<CheckMenuItem<Wry>> = devices
+    let items: Vec<CheckMenuItem<Wry>> = model
+        .devices
         .iter()
         .map(|device| {
-            let label = if device.id == DEFAULT_DEVICE_ID {
-                t!("tray.device_system_default").to_string()
-            } else {
-                escape_menu_text(&device.name)
-            };
             CheckMenuItem::with_id(
                 app,
                 format!("{MENU_DEVICE_PREFIX}{}", device.id),
-                label,
-                !recording,
-                selected == Some(device.id.as_str()),
+                device_label(device),
+                !model.recording,
+                model.selected_device.as_deref() == Some(device.id.as_str()),
                 None::<&str>,
             )
         })
@@ -388,20 +580,24 @@ fn build_devices_submenu(
         .iter()
         .map(|item| item as &dyn IsMenuItem<Wry>)
         .collect();
-    Ok(builder.items(&refs).build()?)
+    let submenu = builder.items(&refs).build()?;
+    let pairs = model
+        .devices
+        .iter()
+        .map(|device| device.id.clone())
+        .zip(items)
+        .collect();
+    Ok((submenu, pairs, None))
 }
 
 /// 输出方式二级菜单：三项单选，当前配置带勾选
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-fn build_outputs_submenu(app: &AppHandle, current: ShortcutOutput) -> anyhow::Result<Submenu<Wry>> {
-    let options = [
-        (ShortcutOutput::Paste, t!("tray.output_paste").to_string()),
-        (
-            ShortcutOutput::Clipboard,
-            t!("tray.output_clipboard").to_string(),
-        ),
-        (ShortcutOutput::Ime, t!("tray.output_ime").to_string()),
-    ];
+#[allow(clippy::type_complexity)]
+fn build_outputs_submenu(
+    app: &AppHandle,
+    current: ShortcutOutput,
+) -> anyhow::Result<(Submenu<Wry>, Vec<(ShortcutOutput, CheckMenuItem<Wry>)>)> {
+    let options = output_options();
     let items: Vec<CheckMenuItem<Wry>> = options
         .into_iter()
         .map(|(output, label)| {
@@ -419,11 +615,18 @@ fn build_outputs_submenu(app: &AppHandle, current: ShortcutOutput) -> anyhow::Re
         .iter()
         .map(|item| item as &dyn IsMenuItem<Wry>)
         .collect();
-    Ok(
-        SubmenuBuilder::with_id(app, SUBMENU_OUTPUT_ID, t!("tray.outputs"))
-            .items(&refs)
-            .build()?,
-    )
+    let submenu = SubmenuBuilder::with_id(app, SUBMENU_OUTPUT_ID, t!("tray.outputs"))
+        .items(&refs)
+        .build()?;
+    let pairs = [
+        ShortcutOutput::Paste,
+        ShortcutOutput::Clipboard,
+        ShortcutOutput::Ime,
+    ]
+    .into_iter()
+    .zip(items)
+    .collect();
+    Ok((submenu, pairs))
 }
 
 /// 托盘菜单点击回调：解析 id 并派发到独立异步任务，不阻塞菜单事件线程
@@ -629,7 +832,7 @@ fn notify_frontend(app: &AppHandle) {
 /// 注册托盘业务菜单回调；必须在 `cores::tray::setup` 前调用
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub fn register_callbacks() {
-    crate::cores::tray::register_menu_callbacks(build_menu, on_menu_event);
+    crate::cores::tray::register_menu_callbacks(build_menu, refresh_menu, on_menu_event);
 }
 
 /// 移动端无系统托盘：以下为空操作，保证跨平台调用点无需 `cfg` 分支

@@ -28,6 +28,17 @@ pub const MENU_QUIT: &str = "tray-quit";
 /// 业务菜单构建回调：由 `features::tray` 在启动阶段注册
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub type TrayMenuBuilder = fn(&AppHandle) -> anyhow::Result<tauri::menu::Menu<tauri::Wry>>;
+/// 业务菜单刷新结果：优先原地更新条目；仅条目集合变化时才替换整棵菜单
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub enum TrayMenuUpdate {
+    /// 已原地更新菜单项文案 / 启用态 / 勾选态，不调用 `set_menu`
+    InPlace,
+    /// 模型或设备条目集合变化，需要安装新菜单
+    Replace(tauri::menu::Menu<tauri::Wry>),
+}
+/// 业务菜单刷新回调：由 `features::tray` 在启动阶段注册
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub type TrayMenuRefresher = fn(&AppHandle) -> anyhow::Result<TrayMenuUpdate>;
 /// 业务菜单项点击回调：只处理 `MENU_TOGGLE` / `MENU_QUIT` 之外的 id
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub type TrayMenuEventHandler = fn(&AppHandle, &str);
@@ -35,18 +46,24 @@ pub type TrayMenuEventHandler = fn(&AppHandle, &str);
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 struct TrayCallbacks {
     build_menu: TrayMenuBuilder,
+    refresh_menu: TrayMenuRefresher,
     on_menu_event: TrayMenuEventHandler,
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 static TRAY_CALLBACKS: OnceLock<TrayCallbacks> = OnceLock::new();
 
-/// 注册业务菜单构建与点击回调；必须在 `setup` 前调用，重复注册仅记日志
+/// 注册业务菜单构建、刷新与点击回调；必须在 `setup` 前调用，重复注册仅记日志
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-pub fn register_menu_callbacks(build_menu: TrayMenuBuilder, on_menu_event: TrayMenuEventHandler) {
+pub fn register_menu_callbacks(
+    build_menu: TrayMenuBuilder,
+    refresh_menu: TrayMenuRefresher,
+    on_menu_event: TrayMenuEventHandler,
+) {
     if TRAY_CALLBACKS
         .set(TrayCallbacks {
             build_menu,
+            refresh_menu,
             on_menu_event,
         })
         .is_err()
@@ -251,15 +268,16 @@ fn refresh_menu_now(app: &AppHandle) {
     let Some(callbacks) = TRAY_CALLBACKS.get() else {
         return;
     };
-    let menu = match (callbacks.build_menu)(app) {
-        Ok(menu) => menu,
-        Err(err) => {
-            log::warn!("failed to rebuild tray menu: {err:#}");
-            return;
+    match (callbacks.refresh_menu)(app) {
+        Ok(TrayMenuUpdate::InPlace) => {}
+        Ok(TrayMenuUpdate::Replace(menu)) => {
+            if let Err(err) = tray.set_menu(Some(menu)) {
+                log::warn!("failed to apply rebuilt tray menu: {err:#}");
+            }
         }
-    };
-    if let Err(err) = tray.set_menu(Some(menu)) {
-        log::warn!("failed to apply rebuilt tray menu: {err:#}");
+        Err(err) => {
+            log::warn!("failed to refresh tray menu: {err:#}");
+        }
     }
     apply_recording_state(app, RECORDING_ACTIVE.load(Ordering::Relaxed));
 }
