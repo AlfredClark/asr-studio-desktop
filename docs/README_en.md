@@ -92,7 +92,7 @@ After editing `messages/` copy, always run `pnpm i18n:compile`, otherwise the bu
 
 ```text
 src/                 Frontend SvelteKit SPA: routes/ (pages) · components/ (common / layout / shadcn-svelte)
-                     · libs/ (commands contract chain · i18n · hooks · navigation · utils) · tests/
+                     · libs/ (commands contract chain · i18n · hooks · navigation · utils) · tests/ (mirrors source; split by scenario with fixtures)
 src-tauri/           Backend: src/{commands (thin wrappers) · cores (shared capabilities) · features (business) · plugins/}
                      · locales/ · capabilities/ · tauri.conf.json
 docs/                ARCHITECTURE.md (structure & invariants) · WORKFLOW.md (commands & flows) · README_en.md (this file) · images/ (screenshots)

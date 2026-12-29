@@ -92,7 +92,7 @@ pnpm validate                    # 全量门禁：test + lint + check（含 carg
 
 ```text
 src/                 前端 SvelteKit SPA：routes/（页面）· components/（common / layout / shadcn-svelte）
-                     · libs/（commands 契约链 · i18n · hooks · navigation · utils）· tests/
+                     · libs/（commands 契约链 · i18n · hooks · navigation · utils）· tests/（按源路径镜像，按场景拆分 + fixture）
 src-tauri/           后端：src/{commands（薄封装）· cores（共享能力）· features（业务）· plugins/}
                      · locales/ · capabilities/ · tauri.conf.json
 docs/                ARCHITECTURE.md（结构与设计不变量）· WORKFLOW.md（命令与流程）· README_en.md（英文版）· images/（界面截图）

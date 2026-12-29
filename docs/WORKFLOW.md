@@ -64,9 +64,18 @@ pnpm release                       # bumpp 联动升级三处版本号（package
 
 ## 命令契约流程
 
-`features/<name>.rs` 实现业务（`features/mod.rs` 声明 `pub mod <name>;`）→ `commands/<name>.rs` 薄封装（`CommandResult` + `#[tauri::command]` + 进 `collect_commands!`）→ `cargo test` 重生成 `bindings.ts` → 前端链式 API 调用 → 联调。
+`features/<name>.rs` 实现业务（`features/mod.rs` 声明 `pub mod <name>;`）→ `commands/<name>.rs` 薄封装（`CommandResult` + `#[tauri::command]` + 进 `collect_commands!`）→ `cargo test` 重生成 `bindings.ts` → 前端链式 API 调用 → 联调。模块较大时使用 `features/<name>.rs` 门面 + `features/<name>/` 子模块（如 `external/{args,server,ws}.rs`），公开路径由门面重导出。
 
 禁止跳过生成步骤直接改代码：必须先改 `features/` + `commands/`，再 `cargo test` 重生成 `bindings.ts`，最后改前端调用；禁止手改 `bindings.ts`。
+
+---
+
+## 测试拆分与 fixture 约定
+
+- 新测试按源路径镜像到 `src/tests/{unit,component}/...` 或对应的 Rust `tests.rs` / `tests/` 目录；大测试按场景 / 主题拆分多个文件，保持原有用例标题、断言与选择器，覆盖不下降。
+- 前端共享 mock 对象、测试工厂与状态重置放非 `*.test.ts` fixture 文件（如 `fixtures/service-test-fixtures.ts`、`page-fixture.ts`）；`vi.mock` 会被提升到文件顶部，工厂内用 async + 动态 `import()` 读取 fixture，避免直接引用顶层变量触发 TDZ；每个测试文件在 `beforeEach` 重置共享 mock / 状态。
+- Rust 大测试拆 `tests/mod.rs` + 主题子模块（如 `cores/config/tests/` 的 `defaults_patch` / `indicator_cache` / `keys_serialization` / `migration` / `effects`）；共享导入与 helper 放 `mod.rs`，子模块 `use super::*`，只移动测试与 helper，不改断言。
+- 拆分后先跑对应测试文件，最终仍须执行 `pnpm format` + `pnpm validate`。
 
 ---
 

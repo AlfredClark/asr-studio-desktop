@@ -45,11 +45,11 @@ asr-studio-desktop/
 │   │   │   ├── +page.svelte        # 工作台首页：无就绪模型时三步引导，否则状态卡 + 最近识别
 │   │   │   ├── _components/        # 分组共享：首页状态卡与引导步骤（home-status-card / home-onboarding-step）
 │   │   │   ├── about/              # 关于页（应用 / 项目 / 平台分组 + 更新面板；页面组件在 `_components/`）
-│   │   │   ├── directives/         # 指令页（左列表右详情 + 触发词 / 按键 / 确认三步编辑器；104 布局注册表见 `libs/directives/`；页面组件在 `_components/`）
-│   │   │   ├── lexicon/            # 词库页（左分组右词条 + 批量操作；页面组件在 `_components/`）
+│   │   │   ├── directives/         # 指令页（左列表右详情 + 触发词 / 按键 / 确认三步编辑器；104 布局注册表见 `libs/directives/`；`_components/` 含编辑器容器 + trigger/operation/review 步骤 + form helper）
+│   │   │   ├── lexicon/            # 词库页（左分组右词条 + 批量操作；`_components/` 含 entry-table 编排 + toolbar/row 子组件）
 │   │   │   ├── models/             # 模型页（下载 / 校验 / 删除；页面组件在 `_components/`）
-│   │   │   ├── service/            # 服务页（启停 / 录制测试 / 输出设置；页面组件在 `_components/`）
-│   │   │   └── settings/           # 完整设置页（通用 / 外观 / 浮窗 / 服务 / 快捷键五分组；页面组件在 `_components/`）
+│   │   │   ├── service/            # 服务页（启停 / 录制测试 / 输出设置；`_components/` 含 control-panel 容器组合 + status/engine/output/shortcut/text 区块）
+│   │   │   └── settings/           # 完整设置页（通用 / 外观 / 浮窗 / 服务 / 快捷键五分组；`_components/` 含 indicator-settings 容器 + switch/style 区块 + model helper）
 │   │   ├── indicator/              # 独立悬浮指示窗页面（/indicator）：只读轮询指示快照并渲染 HUD，不挂载主窗口副作用
 │   │   └── layout.css              # Tailwind v4 入口与 shadcn-svelte 主题令牌（含 .dark 暗色变体、--app-font-* 外观变量与 HUD 固定令牌）
 │   │   └── themes.css              # 配色主题令牌（鲜艳系 7 色 + 暗色美学 3 色的浅色 + :root.dark 暗色块，neutral 回落 layout.css）
@@ -58,21 +58,21 @@ asr-studio-desktop/
 │   │   ├── layout/                 # 布局子系统：layout-container.svelte 容器 + tabs（标题栏/标签栏/内容/底边）、sidebar（侧边栏 + 标题栏/内容/底边）与 dashboard（可收起左侧导航 + 标题栏/内容/底边）实现，recording-indicator-fallback.svelte 主窗口兜底指示；新增布局需在 libs/hooks/appearance.svelte.ts 中映射
 │   │   │   └── parts/              # 布局配套部件（title-bar / nav-tabs-bar / side-nav-bar / dashboard-nav-bar / copyright）
 │   │   └── shadcn-svelte/          # CLI 生成的 UI 组件（nova / neutral / lucide），新增走 CLI 添加，勿手动重组
-│   ├── tests/                      # 前端测试集中目录，按源路径镜像：unit/ 纯逻辑（node）+ component/ 组件（jsdom）
+│   ├── tests/                      # 前端测试集中目录，按源路径镜像：unit/ 纯逻辑（node）+ component/ 组件（jsdom）；大套件按场景拆分，共享 mock / 工厂放非 *.test.ts fixture
 │   └── libs/
 │       ├── commands/               # tauri-specta 契约链（bindings.ts 生成物 + 链式 API 封装）
 │       ├── directives/             # 按键注册表（key-registry.ts：104 布局 / 跨行摆位 / 平台可用性，前端注册表范例）
 │       ├── i18n/                   # Paraglide：messages/ 文案、project.inlang/ 配置、paraglide/ 生成物、locale.svelte.ts 语言响应式桥
 │       ├── navigation/             # 导航等应用级注册表（nav-tabs.ts：路径 / 图标 / 顺序，顶部标签栏与侧边栏导航同源）
 │       ├── utils/                  # 前端通用工具（shadcn-svelte.ts 的 cn()、format.ts 字节格式化、shortcut.ts 快捷键录制、window-controls.ts、toast.ts、opener.ts）
-│       └── hooks/                  # 前端共享状态（统一经 #libs/hooks 引用）：appearance.svelte.ts（布局注册表 + 字体偏好）、config.svelte.ts（后端配置内存态）、directives.svelte.ts（指令表）、indicator.svelte.ts（指示快照自适应轮询）、lexicon.svelte.ts（词库）、service.svelte.ts（服务与录制）、models.svelte.ts（模型）、updater.svelte.ts（更新状态）、is-mobile.svelte.ts（响应式断点）、deep-link.svelte.ts（三路深链入口）、dashboard.svelte.ts（仪表盘侧栏折叠偏好）
+│       └── hooks/                  # 前端共享状态（统一经 #libs/hooks 引用）：appearance.svelte.ts（布局注册表 + 字体偏好）、config.svelte.ts（后端配置内存态）、directives.svelte.ts（指令表）、indicator.svelte.ts（指示快照自适应轮询）、lexicon.svelte.ts（词库门面 + lexicon-view.ts）、service.svelte.ts（服务门面，拆分 service-{state,actions,selection,history,triggers}）、models.svelte.ts（模型）、updater.svelte.ts（更新状态）、is-mobile.svelte.ts（响应式断点）、deep-link.svelte.ts（三路深链入口）、dashboard.svelte.ts（仪表盘侧栏折叠偏好）、foreground-io.ts / shortcut-coordinator.ts
 ├── src-tauri/                      # 后端：Rust（edition 2024）
 │   ├── src/
 │   │   ├── main.rs                 # 二进制入口，仅转发到 lib::run()
 │   │   ├── lib.rs                  # 串联插件注册 → 命令处理器 → 核心初始化
 │   │   ├── commands/               # 命令封装层：薄封装 + collect_commands! 注册
-│   │   ├── cores/                  # 通用能力与跨层共享类型（types / locale / config / deep_link / specta / system / tray / updater / shortcut；不得依赖 features）
-│   │   ├── features/               # 具体业务功能（asr / audio / directives / focus / indicator / lexicon / models / output / tray；可用 Tauri 运行时，只能依赖 cores）
+│   │   ├── cores/                  # 通用能力与跨层共享类型（config（types/{enums,defaults,model} + tests/ 主题子模块）/ locale / directives / lexicon / deep_link / foreground_io / pinyin_* / shortcut / specta / supervised_child / system / tray / types / updater；不得依赖 features）
+│   │   ├── features/               # 具体业务功能（asr / audio / directives / external（门面 + args/server/ws）/ focus / indicator / lexicon / models / number_conversion / output / tray；可用 Tauri 运行时，只能依赖 cores）
 │   │   └── plugins/                # 各 Tauri 插件的初始化（log / store / opener / updater / autostart / window-state / system-fonts / single-instance / deep-link / clipboard）
 │   ├── locales/                    # rust-i18n 后端文案（按功能分文件，一文件一命名空间：当前 tray.yml 的 tray.*，单文件可内含多 locale 的 en/zh-CN 双写）
 │   ├── app-icon.svg                # 应用图标源（推荐正方形透明底 SVG，标称尺寸任意；PNG 备选 ≥1024；`pnpm tauri:icon` 的输入，换图标时替换本文件）
@@ -115,6 +115,29 @@ Svelte 组件 → libs/commands（链式 API）→ commands/（Rust 薄封装）
 - `components.json` 的 `aliases.*` 必须与别名表写法一致（`aliases.hooks` 即 `#libs/hooks`）——CLI 生成的组件按其值发 import，改别名时两处同步，避免漂移。
 - Paraglide 编译选项唯一来源是 `src/libs/i18n/project.inlang/paraglide.config.ts`（CLI 与 vite 插件都读它），禁止往 `package.json` / `vite.config.ts` 各写一份。
 - 新增外部 URL 必须同步更新 `capabilities/*.json` 与 `tauri.conf.json` 的 CSP（`updater` 下载端点由 Rust 侧发起，不受 WebView CSP 约束，无需同步 CSP）。
+
+---
+
+## 模块与测试拆分约定
+
+### 前端大组件
+
+- 按「容器 + 子区块 + 纯逻辑 helper」拆分：父组件保留跨步骤 / 跨区块共享的草稿状态、校验、保存与编排；子区块只通过 props 与回调读写，不复制父级 `$state`，也不直接改 props。
+- 纯函数、常量、选项与错误类型放同目录的 `*-form.ts` / `*-model.ts`（如 `directive-editor-form.ts`、`indicator-settings-model.ts`）；页面专有组件仍放所属路由 `_components/`。
+- 拆分不得改变现有 `aria-label`、错误展示、禁用条件、配置键、落盘枚举值、控件顺序与测试选择器；示例：`directive-editor-dialog` 拆为 trigger / operation / review 三步，`indicator-settings` 拆为 switch / style 区块，`control-panel` 拆为 status / engine / output / shortcut / text 区块，`entry-table` 拆为 toolbar / row 子组件。
+
+### 后端大模块
+
+- 大文件采用门面 + 子目录：`foo.rs` 保留模块文档、文件级 `cfg`（如 `external.rs` 的桌面端 `cfg`）、`mod` 声明与 `pub use` 重导出，子模块放 `foo/` 下，保持 `features::<name>::*` / `cores::<name>::*` 公开路径不变。
+- `features/external.rs` 拆为 `external/{args,server,ws}.rs`：参数组装、进程就绪与端口预检、WebSocket 协议与超时各自独立；公开类型与常量仍由门面导出。
+- `cores/config/types.rs` 为门面重导出，`types/enums.rs` 放枚举与 `impl`，`types/defaults.rs` 放边界常量 / 默认值 / 归一化，`types/model.rs` 放 `Config` / `ConfigPatch` / `Default` 并通过 `super::super::schema` 引用 `de_*`；不得改动 serde 字段顺序与属性。
+
+### 测试拆分
+
+- Rust 大测试拆 `tests/mod.rs` + 主题子模块（配置测试为 `defaults_patch` / `indicator_cache` / `keys_serialization` / `migration` / `effects`），共享导入放 `mod.rs`，子模块 `use super::*`；只移动测试与共享 helper，不改断言。
+- 前端大测试按场景 / 主题拆多个 `.test.ts` / `.component.test.ts` 文件，保持原有用例标题、断言与选择器；共享 mock 对象、工厂与状态重置放非 `*.test.ts` fixture（如 `fixtures/service-test-fixtures.ts`、`page-fixture.ts`）。
+- Vitest 的 `vi.mock` 会被提升到文件顶部：工厂使用 async + 动态 `import()` 读取 fixture，避免直接引用顶层绑定触发 TDZ；每个测试文件在 `beforeEach` 重置共享 mock / 状态。
+- 拆分不减少测试数量与覆盖；最终仍须执行 `pnpm format` + `pnpm validate`。
 
 ---
 

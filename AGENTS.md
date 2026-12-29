@@ -9,6 +9,7 @@
 | 你要做的事                                                 | 先读文档                                            |
 | ---------------------------------------------------------- | --------------------------------------------------- |
 | 放新文件 / 判断分层归属 / 目录职责 / 路径别名              | `docs/ARCHITECTURE.md`                              |
+| 拆大组件 / 拆 Rust 模块 / 拆大测试 / 共享测试 fixture      | `docs/ARCHITECTURE.md` 的「模块与测试拆分约定」     |
 | 改 Rust 命令 / 前后端契约 / 重生成绑定                     | `docs/WORKFLOW.md` 的「命令契约流程」               |
 | 改前后端文案 / 语言切换                                    | `docs/WORKFLOW.md` 的「国际化流程」                 |
 | 动配置项 / schema 迁移 / 崩溃兜底 / locale 数据流 / 初始化 | `docs/ARCHITECTURE.md` 的「设计不变量与原因」       |
@@ -63,7 +64,9 @@ docs/         文档（常驻规则 + 按需层）；static/ 原样拷贝资源�
 （完整目录树与各目录职责见 `docs/ARCHITECTURE.md`。）
 
 - 前端：页面专有组件放所属路由的 `_components/`（页面内相对导入）；仅跨页共享的手写组件放 `components/common/`；注册表类（路径、图标、顺序等应用知识）放 `libs/<领域>/`（如 `libs/navigation/`），`libs/utils/` 只放不含业务 / 应用知识的通用工具。
-- 后端：`commands/` 只做薄封装（参数与结果转换 + 注册）；具体业务功能进 `features/`（可用 Tauri 运行时，只能依赖 `cores/`）；跨业务共享能力进 `cores/`（不得反向依赖 `features/`）；不另设 `utils/`。
+- 前端拆分：大组件按「容器 + 子区块 + 纯逻辑 helper」拆分；子区块通过 props 与回调受控，不复制父级草稿 `$state`；解析函数 / 常量 / 候选项放同目录 `*-form.ts` / `*-model.ts`。
+- 后端：`commands/` 只做薄封装（参数与结果转换 + 注册）；具体业务功能进 `features/`（可用 Tauri 运行时，只能依赖 `cores/`）；跨业务共享能力进 `cores/`（不得反向依赖 `features/`）；不另设 `utils/`。大模块用 `foo.rs` 门面 + `foo/` 子模块并保持公开路径重导出（规则见 `docs/ARCHITECTURE.md`）。
+- 测试拆分：大测试按场景 / 主题拆多个文件，不减少覆盖、不改断言与选择器；共享 mock / 工厂放非 `*.test.ts` fixture 文件，`vi.mock` 工厂内动态 `import()` fixture，避免提升时序问题。
 - 布局子系统在 `components/layout/`（`layout-container` + tabs / sidebar / dashboard + `parts/`）；新增布局类型必须在 `libs/hooks/appearance.svelte.ts` 的注册表中登记。
 - 生成物禁手改：`bindings.ts`（`cargo test` 重生成，需要提交）、`paraglide/`（`i18n:compile` 重生成，禁编辑、禁从外部导入其内部文件）。
 
@@ -102,6 +105,8 @@ pnpm format → pnpm validate → 自查安全红线 → 汇报修改结果 → 
 | 禁止                                                    | 正确做法                                                                     |
 | ------------------------------------------------------- | ---------------------------------------------------------------------------- |
 | 组件内裸 `invoke`                                       | 走 `libs/commands` 链式 API（`.value() / .result() / .success()/.failed()`） |
+| 子组件复制父级草稿状态或直接改 props                    | 父级保留单一 `$state`，子组件通过 props + 回调受控                           |
+| 大组件 / 大测试继续堆叠，或把共享 mock 写进 `*.test.ts` | 按区块 / 场景拆分；共享 mock 与工厂放非 test fixture，`vi.mock` 动态导入它   |
 | 手改 `bindings.ts` / `paraglide/`                       | 改 Rust 后 `cargo test` 重生成；改文案后 `i18n:compile`                      |
 | 改完文案不跑 `i18n:compile`                             | 必跑，否则 `build` / CI 失败                                                 |
 | 往 `vite.config.ts` 复制路径别名，或复制 Paraglide 参数 | 各认唯一来源：`package.json` 的 `imports` / `paraglide.config.ts`            |
@@ -149,7 +154,7 @@ CI 流程与提交钩子细节见 `docs/WORKFLOW.md`。
 > 面向派生项目：本规范哪些条目由机器强制、哪些只是默认约定，以及想改时的落点。
 
 1. **机器强制（违反即红）：** CI 步骤（prettier / ESLint / svelte-check / vitest / build，`cargo fmt --check` / clippy `-D warnings` / `cargo test` / `bindings.ts` 同步校验）、提交钩子（commitlint 与 lint-staged）、`i18n:compile` 生成物一致性、`check:sync` 三项对齐（TypeScript 版本 / 插件前后端版本 / 路径别名）。
-2. **默认约定（评审与智能体默认遵循，可改）：** 「架构不变量」中的分层与边界、代码风格中的命名与函数规模、提交流程、测试范围。
+2. **默认约定（评审与智能体默认遵循，可改）：** 「架构不变量」中的分层与边界、代码风格中的命名与函数规模、提交流程、测试范围、模块与测试拆分粒度。
 3. **不降级：** 安全红线；`bindings.ts` / `paraglide/` 生成物禁手改；命令契约流程。
 
 **想改默认约定时：** 直接编辑对应文档，并在同一提交里同步受影响的代码与门禁配置；放宽机器门禁需改 `.github/workflows/ci.yml`、`.husky/`、`commitlint.config.ts`、`lint-staged.config.ts`、`.prettierrc`、`eslint.config.ts`，改完跑 `pnpm validate` 确认本地与 CI 一致。
