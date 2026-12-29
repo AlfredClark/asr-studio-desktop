@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { EnhancedCommand } from "#libs/commands/cores";
 import {
   DEFAULT_DEVICE_ID,
   SELECTED_DEVICE_STORAGE_KEY,
@@ -54,6 +55,7 @@ vi.mock("#libs/commands", () => ({
     beginDirectiveExecution: vi.fn(),
     finishDirectiveExecution: vi.fn(),
     notifyDirectiveExecuted: vi.fn(),
+    notifyDirectiveMissed: vi.fn(),
     updateConfig: vi.fn(),
     getConfig: vi.fn(),
   },
@@ -145,6 +147,11 @@ function fakeCommand(result: FakeResult): {
   return chain;
 }
 
+/** 可手动结算的命令替身：复用真实链式封装，保证 then/result/success/failed 语义一致 */
+function pendingCommand(promise: Promise<FakeResult>): EnhancedCommand<FakeResult> {
+  return new EnhancedCommand(promise);
+}
+
 function runningStatus(): void {
   mocked.serviceStatus.mockReturnValue(
     fakeCommand({
@@ -222,6 +229,7 @@ beforeEach(() => {
   mocked.notifyDirectiveExecuted.mockReturnValue(
     fakeCommand({ status: "ok", data: null }) as never,
   );
+  mocked.notifyDirectiveMissed.mockReturnValue(fakeCommand({ status: "ok", data: null }) as never);
   mocked.updateConfig.mockImplementation((patch: Record<string, unknown>) => {
     const next = {
       ...(configState.value ?? {}),
@@ -692,6 +700,28 @@ describe("识别服务状态", () => {
     expect(gotoMock).not.toHaveBeenCalled();
     expect(mocked.startRecording).not.toHaveBeenCalled();
   });
+
+  it("语音启动中重复触发只启动一次并阻塞指令键", async () => {
+    runningStatus();
+    serviceState.selectedDevice = device.id;
+    let resolveStart!: (value: FakeResult) => void;
+    const start = new Promise<FakeResult>((resolve) => {
+      resolveStart = resolve;
+    });
+    mocked.startRecording.mockReturnValue(pendingCommand(start) as never);
+
+    const first = handleShortcutTrigger();
+    await vi.waitFor(() => {
+      expect(mocked.startRecording).toHaveBeenCalledTimes(1);
+    });
+    await handleShortcutTrigger();
+    await handleDirectiveTrigger();
+    expect(mocked.startRecording).toHaveBeenCalledTimes(1);
+
+    resolveStart({ status: "ok", data: null });
+    await first;
+    expect(serviceState.recording).toBe(true);
+  });
 });
 
 describe("识别记录筛选", () => {
@@ -828,6 +858,48 @@ describe("快捷词库触发", () => {
 
     expect(mocked.quickAddSelectionToLexicon).not.toHaveBeenCalled();
   });
+
+  it("录音中允许快捷收录，识别中忽略", async () => {
+    runningService();
+    workLexicon();
+    serviceState.recording = true;
+    mocked.quickAddSelectionToLexicon.mockReturnValue(
+      fakeCommand({ status: "ok", data: { added: 0, skipped: 0 } }) as never,
+    );
+
+    await handleQuickLexiconTrigger();
+    expect(mocked.quickAddSelectionToLexicon).toHaveBeenCalledTimes(1);
+
+    serviceState.recording = false;
+    serviceState.recognizing = true;
+    await handleQuickLexiconTrigger();
+    expect(mocked.quickAddSelectionToLexicon).toHaveBeenCalledTimes(1);
+  });
+
+  it("抓取未完成时语音输出等待前台锁", async () => {
+    runningService();
+    workLexicon();
+    serviceState.selectedDevice = device.id;
+    serviceState.recording = true;
+    let resolveCapture!: (value: FakeResult) => void;
+    const capture = new Promise<FakeResult>((resolve) => {
+      resolveCapture = resolve;
+    });
+    mocked.quickAddSelectionToLexicon.mockReturnValue(pendingCommand(capture) as never);
+
+    const captureFlow = handleQuickLexiconTrigger();
+    await vi.waitFor(() => {
+      expect(mocked.quickAddSelectionToLexicon).toHaveBeenCalledOnce();
+    });
+    const outputFlow = handleShortcutTrigger();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(mocked.outputText).not.toHaveBeenCalled();
+
+    resolveCapture({ status: "ok", data: { added: 0, skipped: 0 } });
+    await captureFlow;
+    await outputFlow;
+    expect(mocked.outputText).toHaveBeenCalledWith("你好");
+  });
 });
 
 describe("指令触发", () => {
@@ -877,7 +949,7 @@ describe("指令触发", () => {
     expect(mockedToast.error).not.toHaveBeenCalled();
   });
 
-  it("未命中时静默返回", async () => {
+  it("未命中时通过浮窗提示并收尾执行态", async () => {
     runningRecording();
     suggestDirectivePinyinMock.mockResolvedValue("ni hao");
     findDirectiveByPinyinMock.mockReturnValue(null);
@@ -889,6 +961,7 @@ describe("指令触发", () => {
     expect(mocked.finishDirectiveExecution).toHaveBeenCalledOnce();
     expect(mocked.replayDirective).not.toHaveBeenCalled();
     expect(mocked.notifyDirectiveExecuted).not.toHaveBeenCalled();
+    expect(mocked.notifyDirectiveMissed).toHaveBeenCalledWith("你好");
     // 未命中仍回填拼音与标记，供记录展示 `文本[拼音][未命中]`
     expect(serviceState.history[0]).toMatchObject({
       spokenPinyin: "ni hao",
@@ -958,6 +1031,28 @@ describe("指令触发", () => {
     await handleDirectiveTrigger();
 
     expect(mocked.finishDirectiveExecution).toHaveBeenCalledOnce();
+  });
+
+  it("指令执行期间忽略语音快捷键", async () => {
+    runningRecording();
+    suggestDirectivePinyinMock.mockResolvedValue("ni hao");
+    findDirectiveByPinyinMock.mockReturnValue({ id: "d-1", name: "打开记事本" } as Directive);
+    let resolveReplay!: (value: FakeResult) => void;
+    const replay = new Promise<FakeResult>((resolve) => {
+      resolveReplay = resolve;
+    });
+    mocked.replayDirective.mockReturnValue(pendingCommand(replay) as never);
+
+    const directiveFlow = handleDirectiveTrigger();
+    await vi.waitFor(() => {
+      expect(mocked.replayDirective).toHaveBeenCalledOnce();
+    });
+    await handleShortcutTrigger();
+    expect(mocked.startRecording).not.toHaveBeenCalled();
+    expect(serviceState.recording).toBe(false);
+
+    resolveReplay({ status: "ok", data: { executed: 4, output: null } });
+    await directiveFlow;
   });
 
   it("服务未运行时直接忽略", async () => {

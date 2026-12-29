@@ -37,3 +37,11 @@ pub fn notify_directive_executed(name: String) -> CommandResult<()> {
     indicator::show_directive_notice(&name);
     Ok(())
 }
+
+/// 指令未命中时显示短暂提醒（携带实际参与识别的文本；受指令提醒开关与活动态约束）
+#[tauri::command]
+#[allow(clippy::needless_pass_by_value)]
+pub fn notify_directive_missed(text: String) -> CommandResult<()> {
+    indicator::show_directive_missed_notice(&text);
+    Ok(())
+}

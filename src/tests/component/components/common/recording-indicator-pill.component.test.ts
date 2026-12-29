@@ -115,6 +115,30 @@ describe("录音指示胶囊", () => {
     expect(screen.getByText("Executed: 打开记事本")).not.toBeNull();
   });
 
+  it("指令未命中通知显示实际识别文本并使用非勾选图标", () => {
+    const { container } = render(Component, {
+      props: {
+        activity: "notice",
+        notice: { kind: "directive_missed", text: "打开文件" },
+      },
+    });
+
+    expect(screen.getByText("No matching directive: 打开文件")).not.toBeNull();
+    expect(container.querySelector('[data-notice-icon="missed"]')).not.toBeNull();
+    expect(container.querySelector('[data-notice-icon="check"]')).toBeNull();
+  });
+
+  it("指令未命中通知无识别文本时回落通用文案", () => {
+    render(Component, {
+      props: {
+        activity: "notice",
+        notice: { kind: "directive_missed", text: "" },
+      },
+    });
+
+    expect(screen.getByText("No matching directive")).not.toBeNull();
+  });
+
   it("浮窗配色、不透明度与圆角形态按设置渲染", () => {
     render(Component, {
       props: {

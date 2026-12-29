@@ -84,6 +84,7 @@ macro_rules! collect_commands {
             $crate::commands::indicator::begin_directive_execution,
             $crate::commands::indicator::finish_directive_execution,
             $crate::commands::indicator::notify_directive_executed,
+            $crate::commands::indicator::notify_directive_missed,
         ]
     };
 }

@@ -2,6 +2,7 @@
   // 录制/识别悬浮指示胶囊：纯显示、固定紧凑尺寸，颜色走 HUD 令牌并支持深/浅主题与强调色。
   // 录音态：强调色呼吸圆点 + 9 柱单波流动菱形波形；识别态：旋转指示 + 文案 + 三点错峰明灭。
   import CheckIcon from "@lucide/svelte/icons/check";
+  import CircleAlertIcon from "@lucide/svelte/icons/circle-alert";
   import type {
     IndicatorAccent,
     IndicatorNotice,
@@ -106,9 +107,14 @@
       : m.indicator_recognizing_text(),
   );
 
-  /** 通知态文案：按通知类型区分收录结果与指令执行结果 */
+  /** 通知态文案：按通知类型区分收录结果、指令执行结果与指令未命中 */
   const noticeLabel = $derived.by(() => {
     if (!notice) return "";
+    if (notice.kind === "directive_missed") {
+      return notice.text.trim() === ""
+        ? m.indicator_directive_missed()
+        : m.indicator_directive_missed_text({ text: notice.text });
+    }
     return notice.kind === "directive"
       ? m.indicator_directive_executed({ text: notice.text })
       : m.indicator_quick_lexicon_added({ text: notice.text });
@@ -196,12 +202,23 @@
       {m.indicator_executing_directive()}
     </span>
   {:else if activity === "notice"}
-    <span
-      class="flex size-[18px] shrink-0 items-center justify-center rounded-full bg-hud-signal/15 text-hud-signal"
-      aria-hidden="true"
-    >
-      <CheckIcon class="size-3" strokeWidth={3} />
-    </span>
+    {#if notice?.kind === "directive_missed"}
+      <span
+        data-notice-icon="missed"
+        class="flex size-[18px] shrink-0 items-center justify-center rounded-full bg-hud-foreground/10 text-hud-foreground"
+        aria-hidden="true"
+      >
+        <CircleAlertIcon class="size-3.5" strokeWidth={2.5} />
+      </span>
+    {:else}
+      <span
+        data-notice-icon="check"
+        class="flex size-[18px] shrink-0 items-center justify-center rounded-full bg-hud-signal/15 text-hud-signal"
+        aria-hidden="true"
+      >
+        <CheckIcon class="size-3" strokeWidth={3} />
+      </span>
+    {/if}
     <span class="min-w-0 flex-1 truncate text-[13px] leading-none font-medium">
       {noticeLabel}
     </span>

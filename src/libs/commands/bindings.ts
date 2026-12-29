@@ -163,6 +163,8 @@ export const commands = {
 	finishDirectiveExecution: (options?: InvokeOptions) => typedError<null, CommandError>(__TAURI_INVOKE("finish_directive_execution", undefined, options)),
 	/** 指令回放成功后显示短暂提醒（仅快捷指令触发路径调用；不改变指令回放结果） */
 	notifyDirectiveExecuted: (name: string, options?: InvokeOptions) => typedError<null, CommandError>(__TAURI_INVOKE("notify_directive_executed", { name }, options)),
+	/** 指令未命中时显示短暂提醒（携带实际参与识别的文本；受指令提醒开关与活动态约束） */
+	notifyDirectiveMissed: (text: string, options?: InvokeOptions) => typedError<null, CommandError>(__TAURI_INVOKE("notify_directive_missed", { text }, options)),
 };
 
 /** Built-in Tauri events */
@@ -757,12 +759,14 @@ export type IndicatorNotice = {
 	text: string,
 };
 
-/**  短暂通知类型：决定前端文案（收录结果 / 指令执行结果） */
+/**  短暂通知类型：决定前端文案（收录结果 / 指令执行结果 / 指令未命中） */
 export type IndicatorNoticeKind = 
 /**  快捷收录结果 */
 "quick_lexicon" | 
 /**  指令执行结果 */
-"directive";
+"directive" | 
+/**  指令未命中 */
+"directive_missed";
 
 /**  悬浮指示位置：落盘值为 `snake_case`，未知值回落下方（默认） */
 export type IndicatorPosition = 

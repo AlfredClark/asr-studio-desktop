@@ -592,6 +592,24 @@ const SHORTCUT_QUICK_LEXICON_TRIGGER_EVENT = "quick-lexicon-trigger";
 /** 快捷词库触发处理中：防重复提交（抓取阻塞约 500ms） */
 let quickLexiconBusy = false;
 
+/** 前台输入串行队列：快捷收录抓取、语音文本输出与指令回放共用，避免剪贴板/模拟按键互相污染 */
+let foregroundIoQueue: Promise<void> = Promise.resolve();
+
+/** 在串行队列中执行前台输入任务：任务失败也会释放队列 */
+async function withForegroundIoLock<T>(task: () => Promise<T>): Promise<T> {
+  const previous = foregroundIoQueue;
+  let release = (): void => {};
+  foregroundIoQueue = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await previous;
+  try {
+    return await task();
+  } finally {
+    release();
+  }
+}
+
 let quickLexiconListening = false;
 
 /** 订阅快捷词库触发（全局单例，根布局挂载一次）；非 Tauri 环境无事件可订，失败仅上报不抛错。 */
@@ -613,10 +631,19 @@ export async function listenQuickLexicon(): Promise<void> {
  * / 全部跳过静默返回，有写入才刷新词库并提示。
  */
 export async function handleQuickLexiconTrigger(): Promise<void> {
-  if (quickLexiconBusy || serviceState.status?.state !== "running") return;
+  if (
+    quickLexiconBusy ||
+    voiceBusy ||
+    directiveBusy ||
+    serviceState.recognizing ||
+    serviceState.switching ||
+    serviceState.status?.state !== "running"
+  ) {
+    return;
+  }
   quickLexiconBusy = true;
   try {
-    const result = await commands.quickAddSelectionToLexicon().result();
+    const result = await withForegroundIoLock(() => commands.quickAddSelectionToLexicon().result());
     if (result.status === "error") {
       reportCommandFailure("[service] quick lexicon failed", result.error);
       return;
@@ -636,6 +663,9 @@ export async function handleQuickLexiconTrigger(): Promise<void> {
 
 /** 指令触发事件名（与 Rust 侧同名字面量会合，改名需两端同步） */
 const SHORTCUT_DIRECTIVE_TRIGGER_EVENT = "directive-trigger";
+
+/** 语音快捷键处理中：覆盖启动、停止转写与输出；录音持续期间会释放，允许另一路停止键收尾 */
+let voiceBusy = false;
 
 /** 指令触发处理中：防重复提交（转写 + 回放为长任务） */
 let directiveBusy = false;
@@ -661,7 +691,7 @@ export async function listenDirective(): Promise<void> {
  * 全程不显示本窗口，焦点留在用户当前应用；回放失败才提示。
  */
 export async function handleDirectiveTrigger(): Promise<void> {
-  if (directiveBusy || serviceState.switching || serviceState.recognizing) return;
+  if (voiceBusy || directiveBusy || serviceState.switching || serviceState.recognizing) return;
   directiveBusy = true;
   let executionPending = false;
   try {
@@ -688,8 +718,16 @@ export async function handleDirectiveTrigger(): Promise<void> {
         stored.directiveHit = matched != null;
         stored.directiveName = matched?.name ?? "";
       }
-      if (matched == null) return;
-      const replayed = await commands.replayDirective(matched.id).result();
+      if (matched == null) {
+        // 未命中同样走连续浮窗：开启指令提醒时由执行态直接转为未命中通知
+        await commands.notifyDirectiveMissed(result.text).failed((failure) => {
+          reportCommandFailure("[service] directive missed notice failed", failure);
+        });
+        return;
+      }
+      const replayed = await withForegroundIoLock(() =>
+        commands.replayDirective(matched.id).result(),
+      );
       if (replayed.status === "error") {
         toast.error(m.directives_replay_failed());
         reportCommandFailure("[service] directive replay failed", replayed.error);
@@ -815,37 +853,42 @@ export async function listenShortcutVoice(): Promise<void> {
  * 切换中或识别中直接忽略（防重入）。
  */
 export async function handleShortcutTrigger(): Promise<void> {
-  if (serviceState.switching || serviceState.recognizing) return;
-  if (serviceState.recording) {
-    const result = await stopAndTranscribe();
-    if (!result) return;
-    serviceState.result = result;
-    const delivered = await outputResult(result.text);
-    if (delivered) {
-      // 经代理写入才触发响应式更新：`result` 是入库前的原始引用，直接改它不会通知订阅者
-      const stored = serviceState.history.find((item) => item.id === result.id);
-      if (stored) stored.output = delivered.via;
+  if (voiceBusy || directiveBusy || serviceState.switching || serviceState.recognizing) return;
+  voiceBusy = true;
+  try {
+    if (serviceState.recording) {
+      const result = await stopAndTranscribe();
+      if (!result) return;
+      serviceState.result = result;
+      const delivered = await outputResult(result.text);
+      if (delivered) {
+        // 经代理写入才触发响应式更新：`result` 是入库前的原始引用，直接改它不会通知订阅者
+        const stored = serviceState.history.find((item) => item.id === result.id);
+        if (stored) stored.output = delivered.via;
+      }
+      return;
     }
-    return;
+    // 热路径：已有选中与状态只同步快照（模型清单走全盘 stat，枚举设备碰硬件）；
+    // 冷启动（未水合）才全量刷新，补齐默认模型与设备
+    if (
+      serviceState.selectedDevice != null &&
+      serviceState.selectedModel != null &&
+      serviceState.status != null
+    ) {
+      await refreshServiceStatus();
+    } else {
+      await refreshServiceData();
+    }
+    if (serviceState.status?.state !== "running") return;
+    await startTestRecording();
+  } finally {
+    voiceBusy = false;
   }
-  // 热路径：已有选中与状态只同步快照（模型清单走全盘 stat，枚举设备碰硬件）；
-  // 冷启动（未水合）才全量刷新，补齐默认模型与设备
-  if (
-    serviceState.selectedDevice != null &&
-    serviceState.selectedModel != null &&
-    serviceState.status != null
-  ) {
-    await refreshServiceStatus();
-  } else {
-    await refreshServiceData();
-  }
-  if (serviceState.status?.state !== "running") return;
-  await startTestRecording();
 }
 
 /** 按配置输出识别文本；降级或失败时提示用户（文本仍保留在回显区）。 成功返回后端报告（含实际通道，供历史记录回填），失败返回 `null`。 */
 async function outputResult(text: string): Promise<OutputReport | null> {
-  const delivered = await commands.outputText(text).result();
+  const delivered = await withForegroundIoLock(() => commands.outputText(text).result());
   if (delivered.status === "error") {
     toast.error(m.service_output_failed());
     reportCommandFailure("[service] output failed", delivered.error);
