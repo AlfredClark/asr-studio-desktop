@@ -5,8 +5,9 @@
 //! 识别器全局单例常驻内存（`SERVICE`），转写时取出独占使用后归还；
 //! 快捷键触发的识别复用同一入口（`transcribe_file`），不经过命令层。
 
-use crate::cores::config::AsrLanguage;
+use crate::cores::config::{AsrLanguage, NumberConversion};
 use crate::features::indicator::IndicatorRecognitionKind;
+use crate::features::lexicon::TextSegment;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 
@@ -938,19 +939,27 @@ async fn transcribe_external(
     Ok(post_process_result(app, result))
 }
 
-/// 词库后处理 + 数字转换 + 句末剥离：与投递文本同口径，记录、回显、投递三处一致；内外模式共用
-fn post_process_result(app: &tauri::AppHandle, mut result: TranscribeResult) -> TranscribeResult {
-    let (text, segments) = crate::features::lexicon::apply_lexicon_detailed(app, &result.text);
+/// 后处理纯编排：先剥原始句末标点，再词库替换，最后数字转换；片段随替换链路自然对齐
+fn post_process_text(
+    raw: &str,
+    strip_set: &str,
+    number_mode: NumberConversion,
+    apply_lexicon: impl FnOnce(&str) -> (String, Vec<TextSegment>),
+) -> (String, Vec<TextSegment>) {
+    let stripped = crate::features::output::strip_trailing_punct(raw, strip_set);
+    let (text, segments) = apply_lexicon(stripped);
     // 数字转换只作用于词库未改动的区间：词库 `Replacement` 区已定稿，跳过以免两层痕迹叠加
-    let number_mode = crate::cores::config::load_number_conversion(app);
-    let (text, mut segments) =
-        crate::features::number_conversion::apply_number_detailed(&text, segments, number_mode);
+    crate::features::number_conversion::apply_number_detailed(&text, segments, number_mode)
+}
+
+/// 句末剥离 → 词库后处理 → 数字转换：与投递文本同口径，记录、回显、投递三处一致；内外模式共用
+fn post_process_result(app: &tauri::AppHandle, mut result: TranscribeResult) -> TranscribeResult {
     let strip_set = crate::cores::config::load_strip_trailing_punct(app);
-    let stripped = crate::features::output::strip_trailing_punct(&text, &strip_set);
-    crate::features::lexicon::truncate_segments(&mut segments, stripped.chars().count());
-    let stripped_len = stripped.len();
+    let number_mode = crate::cores::config::load_number_conversion(app);
+    let (text, segments) = post_process_text(&result.text, &strip_set, number_mode, |stripped| {
+        crate::features::lexicon::apply_lexicon_detailed(app, stripped)
+    });
     result.text = text;
-    result.text.truncate(stripped_len);
     result.segments = segments;
     result
 }
@@ -1171,5 +1180,43 @@ mod tests {
             Path::new("/tmp/other/a.wav"),
             Path::new("/tmp/app")
         ));
+    }
+
+    #[test]
+    fn post_process_strips_before_lexicon_and_keeps_inserted_punctuation() {
+        let mut seen = String::new();
+        let (text, segments) = post_process_text(
+            "你好标点句号。",
+            "。",
+            NumberConversion::Off,
+            |stripped| {
+                seen = stripped.to_owned();
+                ("你好。".to_owned(), Vec::new())
+            },
+        );
+        assert_eq!(seen, "你好标点句号");
+        assert_eq!(text, "你好。");
+        assert_eq!(segments, Vec::new());
+    }
+
+    #[test]
+    fn post_process_runs_number_conversion_after_lexicon() {
+        let (text, segments) =
+            post_process_text("共一百", "", NumberConversion::Digits, |stripped| {
+                (stripped.to_owned(), Vec::new())
+            });
+        assert_eq!(text, "共100");
+        assert_ne!(segments, Vec::new());
+    }
+
+    #[test]
+    fn post_process_handles_empty_text_after_strip() {
+        let (text, segments) =
+            post_process_text("。", "。", NumberConversion::Digits, |stripped| {
+                assert_eq!(stripped, "");
+                (stripped.to_owned(), Vec::new())
+            });
+        assert_eq!(text, "");
+        assert_eq!(segments, Vec::new());
     }
 }

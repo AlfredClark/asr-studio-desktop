@@ -187,7 +187,7 @@ fn restore_clipboard_if_unchanged(app: &tauri::AppHandle, pasted: &str, previous
     }
 }
 
-/// 剥掉一个句末命中标点：集合为空直接返回原文；转写阶段调用，投递与记录同口径；纯函数，可单测
+/// 剥掉一个句末命中标点：集合为空直接返回原文；转写后处理第一步调用，投递与记录同口径；纯函数，可单测
 pub fn strip_trailing_punct<'a>(text: &'a str, set: &str) -> &'a str {
     if set.is_empty() {
         return text;

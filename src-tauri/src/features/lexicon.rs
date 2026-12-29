@@ -538,39 +538,6 @@ pub fn build_segments(raw: &str, spans: &[AppliedSpan]) -> Vec<TextSegment> {
     segments
 }
 
-/// 按目标字符数从尾部截断片段：句末标点剥离后调用，保持片段与剥离后文本对齐；
-/// 只计输出字符（`Unchanged` + `Replacement`），`Original` 为已删原文，不占输出坐标，跳过
-pub fn truncate_segments(segments: &mut Vec<TextSegment>, keep_chars: usize) {
-    let mut drop = segments
-        .iter()
-        .filter(|segment| segment.kind != TextSegmentKind::Original)
-        .map(|segment| segment.text.chars().count())
-        .sum::<usize>()
-        .saturating_sub(keep_chars);
-    for segment in segments.iter_mut().rev() {
-        if drop == 0 {
-            break;
-        }
-        if segment.kind == TextSegmentKind::Original {
-            continue;
-        }
-        let len = segment.text.chars().count();
-        if len <= drop {
-            segment.text.clear();
-            drop -= len;
-        } else {
-            let cut = segment
-                .text
-                .char_indices()
-                .nth(len - drop)
-                .map_or(segment.text.len(), |(index, _)| index);
-            segment.text.truncate(cut);
-            drop = 0;
-        }
-    }
-    segments.retain(|segment| !segment.text.is_empty());
-}
-
 /// 匹配器缓存：自动机编译是转写热路径最贵一步，按词条指纹复用；
 /// 指纹覆盖分组/词面/拼音/权重/序号/添加顺序，命中即跳过重建，未命中重建并覆盖
 struct CachedMatcher {
@@ -1751,74 +1718,6 @@ mod tests {
         // 完全一致的“成长”按未改动出，不画线；尾部上下文整段保留
         assert_eq!(kinds, vec![Original, Replacement, Unchanged]);
         assert_eq!(texts, vec!["全", "权力", "以赴成长"]);
-    }
-
-    #[test]
-    fn truncate_segments_cuts_trailing_chars_only() {
-        use super::TextSegmentKind::{Original, Replacement, Unchanged};
-
-        // 输出文本为 `你好` + `。` 共 3 字：删除线不占输出坐标，keep=3 时一个字都不动
-        let mut segments = vec![
-            super::TextSegment {
-                kind: Unchanged,
-                text: "你好".to_owned(),
-            },
-            super::TextSegment {
-                kind: Original,
-                text: "，。".to_owned(),
-            },
-            super::TextSegment {
-                kind: Replacement,
-                text: "。".to_owned(),
-            },
-        ];
-        super::truncate_segments(&mut segments, 3);
-        let texts: Vec<&str> = segments
-            .iter()
-            .map(|segment| segment.text.as_str())
-            .collect();
-        assert_eq!(texts, vec!["你好", "，。", "。"]);
-
-        // keep=2 时只剥尾部 1 字：替换片段清空移除，删除线原样保留
-        super::truncate_segments(&mut segments, 2);
-        let texts: Vec<&str> = segments
-            .iter()
-            .map(|segment| segment.text.as_str())
-            .collect();
-        assert_eq!(texts, vec!["你好", "，。"]);
-        assert_eq!(segments[1].kind, Original);
-    }
-
-    #[test]
-    fn truncate_segments_keeps_tail_with_number_trace() {
-        use super::TextSegmentKind::{Original, Replacement, Unchanged};
-
-        // 数字转换 `一百二十三`→`123`：输出文本 `有123个人。` 共 7 字，
-        // 剥句末 `。` 后 keep=6，尾部 `个人` 必须完整，只去标点
-        let mut segments = vec![
-            super::TextSegment {
-                kind: Unchanged,
-                text: "有".to_owned(),
-            },
-            super::TextSegment {
-                kind: Original,
-                text: "一百二十三".to_owned(),
-            },
-            super::TextSegment {
-                kind: Replacement,
-                text: "123".to_owned(),
-            },
-            super::TextSegment {
-                kind: Unchanged,
-                text: "个人。".to_owned(),
-            },
-        ];
-        super::truncate_segments(&mut segments, 6);
-        let texts: Vec<&str> = segments
-            .iter()
-            .map(|segment| segment.text.as_str())
-            .collect();
-        assert_eq!(texts, vec!["有", "一百二十三", "123", "个人"]);
     }
 
     #[test]
