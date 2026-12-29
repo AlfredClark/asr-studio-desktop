@@ -18,6 +18,9 @@
     /** 是否允许编辑：调整模式下禁用，避免中途改结构 */
     editable?: boolean;
   } = $props();
+
+  /** 文本模式：存在插入文本即按文本指令展示，空串不会落盘 */
+  const isText = $derived(directive?.insert_text != null);
 </script>
 
 {#if directive == null}
@@ -47,29 +50,47 @@
         <dd class="min-w-0 flex-1 truncate text-muted-foreground">{directive.trigger_pinyin}</dd>
       </div>
       <div class="flex gap-2">
-        <dt class="shrink-0 font-medium">{m.directives_interval_label()}</dt>
-        <dd class="shrink-0 tabular-nums">{directive.interval_ms} ms</dd>
+        <dt class="shrink-0 font-medium">{m.directives_operation_type()}</dt>
+        <dd class="min-w-0 flex-1 truncate">
+          {isText ? m.directives_operation_text() : m.directives_operation_keys()}
+        </dd>
       </div>
-    </dl>
-    <div class="flex min-h-0 flex-1 flex-col gap-1.5">
-      <p class="shrink-0 text-sm font-medium">
-        {m.directives_actions()} ({directive.actions.length})
-      </p>
-      <ScrollArea class="min-h-0 flex-1">
-        <div class="flex flex-wrap gap-1.5 pr-1">
-          {#each directive.actions as action, index (index)}
-            <Badge variant={action.direction === "press" ? "default" : "secondary"} class="h-7">
-              {index + 1}. {keyLabel(action.key)}
-              {action.direction === "press" ? "↓" : "↑"}
-            </Badge>
-          {/each}
+      {#if !isText}
+        <div class="flex gap-2">
+          <dt class="shrink-0 font-medium">{m.directives_interval_label()}</dt>
+          <dd class="shrink-0 tabular-nums">{directive.interval_ms} ms</dd>
         </div>
-      </ScrollArea>
-    </div>
-    <div class="flex shrink-0 flex-col gap-1.5">
-      <p class="text-sm font-medium">{m.directives_demo_title()}</p>
-      <p class="text-xs text-muted-foreground">{m.directives_demo_hint()}</p>
-      <DirectiveDemo actions={directive.actions} intervalMs={directive.interval_ms} />
-    </div>
+      {/if}
+    </dl>
+    {#if isText}
+      <div class="flex min-h-0 flex-1 flex-col gap-1.5">
+        <p class="shrink-0 text-sm font-medium">{m.directives_text_preview()}</p>
+        <ScrollArea class="min-h-0 flex-1 rounded-md border bg-muted/40">
+          <pre
+            class="p-3 font-mono text-sm break-words whitespace-pre-wrap">{directive.insert_text}</pre>
+        </ScrollArea>
+      </div>
+    {:else}
+      <div class="flex min-h-0 flex-1 flex-col gap-1.5">
+        <p class="shrink-0 text-sm font-medium">
+          {m.directives_actions()} ({directive.actions.length})
+        </p>
+        <ScrollArea class="min-h-0 flex-1">
+          <div class="flex flex-wrap gap-1.5 pr-1">
+            {#each directive.actions as action, index (index)}
+              <Badge variant={action.direction === "press" ? "default" : "secondary"} class="h-7">
+                {index + 1}. {keyLabel(action.key)}
+                {action.direction === "press" ? "↓" : "↑"}
+              </Badge>
+            {/each}
+          </div>
+        </ScrollArea>
+      </div>
+      <div class="flex shrink-0 flex-col gap-1.5">
+        <p class="text-sm font-medium">{m.directives_demo_title()}</p>
+        <p class="text-xs text-muted-foreground">{m.directives_demo_hint()}</p>
+        <DirectiveDemo actions={directive.actions} intervalMs={directive.interval_ms} />
+      </div>
+    {/if}
   </div>
 {/if}

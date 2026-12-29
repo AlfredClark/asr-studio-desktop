@@ -82,9 +82,9 @@ export const commands = {
 	 * 
 	 * 命令层保持薄封装，结构体转换在此完成，避免前端直接依赖内部类型
 	 */
-	createDirective: (name: string, triggerText: string, triggerPinyin: string | null, enabled: boolean, intervalMs: number, tolerance: number, actions: DirectiveAction[], options?: InvokeOptions) => typedError<Directive_Serialize, CommandError>(__TAURI_INVOKE("create_directive", { name, triggerText, triggerPinyin, enabled, intervalMs, tolerance, actions }, options)),
+	createDirective: (name: string, triggerText: string, triggerPinyin: string | null, enabled: boolean, intervalMs: number, tolerance: number, actions: DirectiveAction[], insertText: string | null, options?: InvokeOptions) => typedError<Directive_Serialize, CommandError>(__TAURI_INVOKE("create_directive", { name, triggerText, triggerPinyin, enabled, intervalMs, tolerance, actions, insertText }, options)),
 	/** 更新指令输入（前端透传）：各字段缺省即不改 */
-	updateDirective: (id: string, name: string | null, triggerText: string | null, triggerPinyin: string | null, enabled: boolean | null, intervalMs: number | null, tolerance: number | null, actions: DirectiveAction[] | null, options?: InvokeOptions) => typedError<Directive_Serialize, CommandError>(__TAURI_INVOKE("update_directive", { id, name, triggerText, triggerPinyin, enabled, intervalMs, tolerance, actions }, options)),
+	updateDirective: (id: string, name: string | null, triggerText: string | null, triggerPinyin: string | null, enabled: boolean | null, intervalMs: number | null, tolerance: number | null, actions: DirectiveAction[] | null, insertText: string | null, options?: InvokeOptions) => typedError<Directive_Serialize, CommandError>(__TAURI_INVOKE("update_directive", { id, name, triggerText, triggerPinyin, enabled, intervalMs, tolerance, actions, insertText }, options)),
 	/** 删除指令 */
 	deleteDirective: (id: string, options?: InvokeOptions) => typedError<null, CommandError>(__TAURI_INVOKE("delete_directive", { id }, options)),
 	/** 移动指令：列表内换位；触顶 / 触底原地不动 */
@@ -96,10 +96,10 @@ export const commands = {
 	/** 从 JSON 文件导入指令：逐条校验，失败跳过；返回摘要供提示与选中 */
 	importDirectives: (path: string, options?: InvokeOptions) => typedError<DirectivesImportSummary_Serialize, CommandError>(__TAURI_INVOKE("import_directives", { path }, options)),
 	/**
-	 * 回放指令的按键序列：每个事件前等待落盘间隔；调用方静默处理未命中，
+	 * 回放指令：文本模式复用服务输出链路，按键模式逐事件回放；调用方静默处理未命中，
 	 * 失败（未知 id / 停用 / 校验失败）走错误上报
 	 */
-	replayDirective: (id: string, options?: InvokeOptions) => typedError<ReplayReport, CommandError>(__TAURI_INVOKE("replay_directive", { id }, options)),
+	replayDirective: (id: string, options?: InvokeOptions) => typedError<ReplayReport_Serialize, CommandError>(__TAURI_INVOKE("replay_directive", { id }, options)),
 	/** 为词面建议拼音：逐字取最常用读音，多音字落盘前请手动确认 */
 	suggestLexiconPinyin: (text: string, options?: InvokeOptions) => typedError<string, CommandError>(__TAURI_INVOKE("suggest_lexicon_pinyin", { text }, options)),
 	/** 导出分组到 JSON 文件：返回词条数供前端提示 */
@@ -641,7 +641,7 @@ export type Config_Serialize = {
 	service_provider: ServiceProvider,
 };
 
-/**  指令：触发文本命中后回放整套按键事件 */
+/**  指令：触发文本命中后回放整套按键事件，或插入指定文本（二选一） */
 export type Directive = Directive_Serialize | Directive_Deserialize;
 
 /**  指令的单个按键事件：键标识 + 方向；键标识与前端按键注册表同名（下期映射到 enigo） */
@@ -652,7 +652,7 @@ export type DirectiveAction = {
 	direction: ActionDirection,
 };
 
-/**  指令：触发文本命中后回放整套按键事件 */
+/**  指令：触发文本命中后回放整套按键事件，或插入指定文本（二选一） */
 export type Directive_Deserialize = {
 	/**  指令 id */
 	id: string,
@@ -668,11 +668,13 @@ export type Directive_Deserialize = {
 	interval_ms: number,
 	/**  拼音容错：允许的最大音节编辑距离；0 为关闭 */
 	tolerance?: number,
-	/**  按键事件序列：收尾必须平衡（无残留按下） */
+	/**  按键事件序列：收尾必须平衡（无残留按下）；文本模式必须为空 */
 	actions: DirectiveAction[],
+	/**  插入文本：`None` 为按键模式；`Some` 为文本模式，按键序列必须为空且保留原始空白 */
+	insert_text?: string | null,
 };
 
-/**  指令：触发文本命中后回放整套按键事件 */
+/**  指令：触发文本命中后回放整套按键事件，或插入指定文本（二选一） */
 export type Directive_Serialize = {
 	/**  指令 id */
 	id: string,
@@ -688,8 +690,10 @@ export type Directive_Serialize = {
 	interval_ms: number,
 	/**  拼音容错：允许的最大音节编辑距离；0 为关闭 */
 	tolerance: number,
-	/**  按键事件序列：收尾必须平衡（无残留按下） */
+	/**  按键事件序列：收尾必须平衡（无残留按下）；文本模式必须为空 */
 	actions: DirectiveAction[],
+	/**  插入文本：`None` 为按键模式；`Some` 为文本模式，按键序列必须为空且保留原始空白 */
+	insert_text: string | null,
 };
 
 /**  指令导入摘要：成功数 + 跳过数 + 首条 id（前端据此提示并选中查看） */
@@ -699,7 +703,7 @@ export type DirectivesImportSummary = DirectivesImportSummary_Serialize | Direct
 export type DirectivesImportSummary_Deserialize = {
 	/**  成功导入数 */
 	imported: number,
-	/**  跳过数（空名 / 空触发词 / 重复 / 动作不平衡） */
+	/**  跳过数（空名 / 空触发词 / 重复 / 操作载荷无效） */
 	skipped: number,
 	/**  首条导入 id，无成功时为空 */
 	first_id?: string | null,
@@ -709,7 +713,7 @@ export type DirectivesImportSummary_Deserialize = {
 export type DirectivesImportSummary_Serialize = {
 	/**  成功导入数 */
 	imported: number,
-	/**  跳过数（空名 / 空触发词 / 重复 / 动作不平衡） */
+	/**  跳过数（空名 / 空触发词 / 重复 / 操作载荷无效） */
 	skipped: number,
 	/**  首条导入 id，无成功时为空 */
 	first_id: string | null,
@@ -1086,10 +1090,23 @@ export type RecordResult = {
 	seconds: number | null,
 };
 
-/**  回放落盘统计：实际执行的按键事件数 */
-export type ReplayReport = {
-	/**  成功执行的按键事件数 */
+/**  指令回放结果：按键模式计事件数，文本模式携带输出报告 */
+export type ReplayReport = ReplayReport_Serialize | ReplayReport_Deserialize;
+
+/**  指令回放结果：按键模式计事件数，文本模式携带输出报告 */
+export type ReplayReport_Deserialize = {
+	/**  成功执行的按键事件数；文本模式为 0 */
 	executed: number,
+	/**  文本插入的输出报告；按键模式为 `None` */
+	output?: OutputReport | null,
+};
+
+/**  指令回放结果：按键模式计事件数，文本模式携带输出报告 */
+export type ReplayReport_Serialize = {
+	/**  成功执行的按键事件数；文本模式为 0 */
+	executed: number,
+	/**  文本插入的输出报告；按键模式为 `None` */
+	output: OutputReport | null,
 };
 
 /**  服务后端种类：状态快照用，前端据此渲染徽标 */

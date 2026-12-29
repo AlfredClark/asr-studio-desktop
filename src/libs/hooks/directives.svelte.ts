@@ -70,6 +70,8 @@ export interface NewDirective {
   tolerance: number;
   /** 按键事件序列 */
   actions: DirectiveAction[];
+  /** 插入文本；提供即文本模式，缺省为按键模式 */
+  insertText?: string;
 }
 
 /** 新建指令 */
@@ -84,6 +86,7 @@ export async function createDirective(input: NewDirective): Promise<boolean> {
         input.intervalMs,
         input.tolerance,
         input.actions,
+        input.insertText ?? null,
       )
       .result(),
     "create directive",
@@ -108,6 +111,8 @@ export interface DirectivePatch {
   tolerance?: number;
   /** 按键事件序列 */
   actions?: DirectiveAction[];
+  /** 插入文本：缺省不改；空串清除文本回到按键模式；非空设为文本模式 */
+  insertText?: string;
 }
 
 /** 更新指令：成功文案缺省为通用更新，调用方可按场景覆盖 */
@@ -127,6 +132,7 @@ export async function updateDirective(
         patch.intervalMs ?? null,
         patch.tolerance ?? null,
         patch.actions ?? null,
+        patch.insertText ?? null,
       )
       .result(),
     "update directive",
@@ -164,7 +170,7 @@ export async function setDirectivesEnabled(ids: string[], enabled: boolean): Pro
   let failed = 0;
   for (const id of ids) {
     const result = await commands
-      .updateDirective(id, null, null, null, enabled, null, null, null)
+      .updateDirective(id, null, null, null, enabled, null, null, null, null)
       .result();
     if (result.status === "error") {
       failed += 1;

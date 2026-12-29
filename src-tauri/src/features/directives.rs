@@ -1,8 +1,8 @@
-//! 指令业务：触发文本命中后回放按键事件的配置管理（本期仅存储与编辑，触发回放下期）。
+//! 指令业务：触发文本命中后回放按键或插入文本的配置管理。
 //!
 //! 具体业务功能，故放在 `features`；类型与持久化在 `cores::directives`，
-//! 拼音口径复用 `features::lexicon`（触发匹配下期同样走词库口径）。
-//! 校验口径：名与触发文本非空、触发文本跨指令唯一、动作序列收尾平衡、间隔钳制。
+//! 拼音口径复用 `features::lexicon`。
+//! 校验口径：名与触发文本非空、触发文本跨指令唯一、按键/文本操作二选一、间隔钳制。
 
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -12,6 +12,7 @@ use crate::cores::directives::{
     TOLERANCE_MIN,
 };
 use crate::features::lexicon::{MoveDirection, parse_pinyin, suggest_pinyin};
+use crate::features::output::OutputReport;
 
 /// 新建指令输入：拼音缺省时按触发文本自动建议
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -30,6 +31,8 @@ pub struct NewDirective {
     pub tolerance: u32,
     /// 按键事件序列
     pub actions: Vec<DirectiveAction>,
+    /// 插入文本：`None` 为按键模式，`Some` 为文本模式
+    pub insert_text: Option<String>,
 }
 
 /// 更新指令输入：各字段缺省即不改
@@ -49,6 +52,8 @@ pub struct DirectivePatch {
     pub tolerance: Option<u32>,
     /// 按键事件序列（整包替换）
     pub actions: Option<Vec<DirectiveAction>>,
+    /// 插入文本：`None` 不改；`Some("")` 清除文本回到按键模式；`Some(text)` 设为文本模式
+    pub insert_text: Option<String>,
 }
 
 /// 列出全部指令：数组顺序即展示顺序，前端一次拿全
@@ -96,6 +101,25 @@ pub fn check_actions_balanced(actions: &[DirectiveAction]) -> anyhow::Result<()>
     }
     if !held.is_empty() {
         anyhow::bail!("directive keys still held at the end");
+    }
+    Ok(())
+}
+
+/// 插入文本归一：空串视为清除（按键模式）；非空文本原样保留（含换行与首尾空白）
+fn normalize_insert_text(text: Option<String>) -> Option<String> {
+    text.filter(|text| !text.is_empty())
+}
+
+/// 操作模式校验：有文本则必须无按键事件且文本非纯空白；无文本则沿用按键序列平衡校验
+fn check_operation(actions: &[DirectiveAction], insert_text: Option<&str>) -> anyhow::Result<()> {
+    let Some(text) = insert_text else {
+        return check_actions_balanced(actions);
+    };
+    if text.trim().is_empty() {
+        anyhow::bail!("directive insert text must not be empty");
+    }
+    if !actions.is_empty() {
+        anyhow::bail!("directive insert text cannot be combined with key actions");
     }
     Ok(())
 }
@@ -163,7 +187,8 @@ pub fn create_directive(app: &tauri::AppHandle, input: NewDirective) -> anyhow::
         anyhow::bail!("directive trigger text must not be empty");
     }
     let trigger_pinyin = resolve_trigger_pinyin(&trigger_text, input.trigger_pinyin.as_deref())?;
-    check_actions_balanced(&input.actions)?;
+    let insert_text = normalize_insert_text(input.insert_text);
+    check_operation(&input.actions, insert_text.as_deref())?;
     crate::cores::directives::modify(app, |data| {
         check_trigger_unique(&data.directives, &trigger_text, None)?;
         check_trigger_pinyin_unique(&data.directives, &trigger_pinyin, None)?;
@@ -176,13 +201,14 @@ pub fn create_directive(app: &tauri::AppHandle, input: NewDirective) -> anyhow::
             interval_ms: clamp_interval_ms(input.interval_ms),
             tolerance: clamp_tolerance(input.tolerance),
             actions: input.actions,
+            insert_text,
         };
         data.directives.push(directive.clone());
         Ok(directive)
     })
 }
 
-/// 更新指令：各字段缺省即不改；触发文本变更时重查唯一；动作整包替换并重验平衡
+/// 更新指令：各字段缺省即不改；触发文本变更时重查唯一；合并完整候选后按最终操作模式校验
 pub fn update_directive(
     app: &tauri::AppHandle,
     id: &str,
@@ -197,9 +223,6 @@ pub fn update_directive(
         && (trigger_text.trim().is_empty() || normalize_trigger_text(trigger_text).is_empty())
     {
         anyhow::bail!("directive trigger text must not be empty");
-    }
-    if let Some(actions) = patch.actions.as_deref() {
-        check_actions_balanced(actions)?;
     }
     let trigger_pinyin = match (
         patch.trigger_text.as_deref(),
@@ -216,31 +239,37 @@ pub fn update_directive(
         if let Some(pinyin) = trigger_pinyin.as_deref() {
             check_trigger_pinyin_unique(&data.directives, pinyin, Some(id))?;
         }
-        let Some(directive) = data.directives.iter_mut().find(|item| item.id == id) else {
+        let Some(index) = data.directives.iter().position(|item| item.id == id) else {
             anyhow::bail!("unknown directive");
         };
+        let mut candidate = data.directives[index].clone();
         if let Some(name) = patch.name.as_deref() {
-            name.trim().clone_into(&mut directive.name);
+            name.trim().clone_into(&mut candidate.name);
         }
         if let Some(trigger_text) = patch.trigger_text.as_deref() {
-            trigger_text.trim().clone_into(&mut directive.trigger_text);
+            trigger_text.trim().clone_into(&mut candidate.trigger_text);
         }
-        if let Some(trigger_pinyin) = trigger_pinyin {
-            directive.trigger_pinyin = trigger_pinyin;
+        if let Some(pinyin) = trigger_pinyin {
+            candidate.trigger_pinyin = pinyin;
         }
         if let Some(enabled) = patch.enabled {
-            directive.enabled = enabled;
+            candidate.enabled = enabled;
         }
         if let Some(interval_ms) = patch.interval_ms {
-            directive.interval_ms = clamp_interval_ms(interval_ms);
+            candidate.interval_ms = clamp_interval_ms(interval_ms);
         }
         if let Some(tolerance) = patch.tolerance {
-            directive.tolerance = clamp_tolerance(tolerance);
+            candidate.tolerance = clamp_tolerance(tolerance);
         }
         if let Some(actions) = patch.actions {
-            directive.actions = actions;
+            candidate.actions = actions;
         }
-        Ok(directive.clone())
+        if let Some(insert_text) = patch.insert_text {
+            candidate.insert_text = normalize_insert_text(Some(insert_text));
+        }
+        check_operation(&candidate.actions, candidate.insert_text.as_deref())?;
+        data.directives[index] = candidate.clone();
+        Ok(candidate)
     })
 }
 
@@ -305,11 +334,13 @@ pub fn move_directive(
     Ok(())
 }
 
-/// 回放落盘统计：实际执行的按键事件数
+/// 指令回放结果：按键模式计事件数，文本模式携带输出报告
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct ReplayReport {
-    /// 成功执行的按键事件数
+    /// 成功执行的按键事件数；文本模式为 0
     pub executed: u32,
+    /// 文本插入的输出报告；按键模式为 `None`
+    pub output: Option<OutputReport>,
 }
 
 /// 键标识到 enigo 按键的映射：与前端按键注册表一一对应；未知或本平台不支持返回 `None`。
@@ -582,11 +613,10 @@ fn enigo_key_platform(id: &str) -> Option<enigo::Key> {
     })
 }
 
-/// 回放指令的按键序列：每个事件前等待 `interval_ms`；未知键直接拒绝；
-/// 中途失败时补放残留按下，避免用户键盘"粘键"。调用方在 `spawn_blocking` 内执行。
+/// 回放指令：文本模式复用服务输出链路；按键模式逐事件回放（每个事件前等待 `interval_ms`）。
+/// 未知键直接拒绝；中途失败时补放残留按下，避免用户键盘"粘键"。调用方在 `spawn_blocking` 内执行。
 ///
-/// 阻塞调用方线程约 事件数×间隔；调用前已做映射预检，执行中未知键只做兜底。
-/// （仅桌面端，移动端无此能力）
+/// 仅桌面端，移动端无此能力
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub fn replay_directive(app: &tauri::AppHandle, id: &str) -> anyhow::Result<ReplayReport> {
     let directive = {
@@ -597,15 +627,24 @@ pub fn replay_directive(app: &tauri::AppHandle, id: &str) -> anyhow::Result<Repl
         if !directive.enabled {
             anyhow::bail!("directive is disabled");
         }
-        // 存量文件可被手改，重放前重验平衡与映射，未按第一个键前全部拦下
-        check_actions_balanced(&directive.actions)?;
-        for action in &directive.actions {
-            if enigo_key(&action.key).is_none() {
-                anyhow::bail!("unknown directive key");
-            }
-        }
         directive
     };
+    if let Some(text) = directive.insert_text.as_deref() {
+        // 存量文件可被手改，文本模式先重验操作载荷再投递
+        check_operation(&directive.actions, Some(text))?;
+        let output = super::output::output_text(app, text)?;
+        return Ok(ReplayReport {
+            executed: 0,
+            output: Some(output),
+        });
+    }
+    // 存量文件可被手改，重放前重验平衡与映射，未按第一个键前全部拦下
+    check_actions_balanced(&directive.actions)?;
+    for action in &directive.actions {
+        if enigo_key(&action.key).is_none() {
+            anyhow::bail!("unknown directive key");
+        }
+    }
     let wait = std::time::Duration::from_millis(u64::from(directive.interval_ms));
     let mut executed = 0_u32;
     let mut held: Vec<enigo::Key> = Vec::new();
@@ -654,7 +693,10 @@ pub fn replay_directive(app: &tauri::AppHandle, id: &str) -> anyhow::Result<Repl
         }
     }
     result?;
-    Ok(ReplayReport { executed })
+    Ok(ReplayReport {
+        executed,
+        output: None,
+    })
 }
 
 /// 回放指令；移动端无此能力，直接返回错误
@@ -704,9 +746,12 @@ pub struct DirectiveExportEntry {
     /// 拼音容错，缺省 0（关闭）
     #[serde(default)]
     pub tolerance: u32,
-    /// 按键事件序列，缺省空（空序列落盘时跳过）
+    /// 按键事件序列，缺省空；文本模式必须为空
     #[serde(default)]
     pub actions: Vec<DirectiveAction>,
+    /// 插入文本：缺省或空串为按键模式；非空为文本模式
+    #[serde(default)]
+    pub insert_text: Option<String>,
 }
 
 /// 导出启用缺省：与新建弹窗缺省一致
@@ -724,7 +769,7 @@ const fn default_export_interval_ms() -> u32 {
 pub struct DirectivesImportSummary {
     /// 成功导入数
     pub imported: u32,
-    /// 跳过数（空名 / 空触发词 / 重复 / 动作不平衡）
+    /// 跳过数（空名 / 空触发词 / 重复 / 操作载荷无效）
     pub skipped: u32,
     /// 首条导入 id，无成功时为空
     pub first_id: Option<String>,
@@ -774,6 +819,7 @@ pub fn export_directives_to_file(
             interval_ms: directive.interval_ms,
             tolerance: directive.tolerance,
             actions: directive.actions.clone(),
+            insert_text: directive.insert_text.clone(),
         });
     }
     let count = entries.len();
@@ -820,7 +866,8 @@ fn build_imported_directive(
     } else {
         resolve_trigger_pinyin(&trigger_text, Some(pinyin_raw))?
     };
-    check_actions_balanced(&entry.actions)?;
+    let insert_text = normalize_insert_text(entry.insert_text.clone());
+    check_operation(&entry.actions, insert_text.as_deref())?;
     check_trigger_unique(existing, &trigger_text, None)?;
     check_trigger_pinyin_unique(existing, &trigger_pinyin, None)?;
     Ok(NewDirective {
@@ -831,6 +878,7 @@ fn build_imported_directive(
         interval_ms: entry.interval_ms,
         tolerance: entry.tolerance,
         actions: entry.actions.clone(),
+        insert_text,
     })
 }
 
@@ -866,6 +914,7 @@ pub fn import_directives_from_file(
                 interval_ms: clamp_interval_ms(input.interval_ms),
                 tolerance: clamp_tolerance(input.tolerance),
                 actions: input.actions,
+                insert_text: input.insert_text,
             };
             if first_id.is_none() {
                 first_id = Some(directive.id.clone());
@@ -913,6 +962,7 @@ mod tests {
             interval_ms: 50,
             tolerance: 0,
             actions: Vec::new(),
+            insert_text: None,
         }
     }
 
@@ -1026,6 +1076,26 @@ mod tests {
         });
         let directive: Directive = serde_json::from_value(raw).expect("legacy row parses");
         assert_eq!(directive.tolerance, 0);
+        assert_eq!(directive.insert_text, None);
+    }
+
+    #[test]
+    fn operation_validation_accepts_keys_or_multiline_text_only() {
+        let text = "\n第一行\n\n第二行  \n";
+        assert!(check_operation(&balanced(), None).is_ok());
+        assert!(check_operation(&[], Some(text)).is_ok());
+        // 文本模式与按键序列互斥，纯空白文本拒绝
+        assert!(check_operation(&balanced(), Some(text)).is_err());
+        assert!(check_operation(&[], Some(" \n\t")).is_err());
+        assert!(check_operation(&[], None).is_err());
+    }
+
+    #[test]
+    fn normalize_insert_text_clears_empty_and_preserves_multiline() {
+        let text = String::from("  第一行\n第二行\n");
+        assert_eq!(normalize_insert_text(Some(String::new())), None);
+        assert_eq!(normalize_insert_text(Some(text.clone())), Some(text));
+        assert_eq!(normalize_insert_text(None), None);
     }
 
     #[test]
@@ -1122,6 +1192,7 @@ mod tests {
             interval_ms: 50,
             tolerance: 0,
             actions: balanced(),
+            insert_text: None,
         }
     }
 
@@ -1170,5 +1241,19 @@ mod tests {
             built.trigger_pinyin,
             Some(String::from("da kai ji shi ben er"))
         );
+        // 文本指令保留多行文本；与按键混用或纯空白拒绝
+        let mut text_entry = import_entry("签名", "插入签名", "cha ru qian ming");
+        let signature = String::from("\n第一行\n\n第二行  \n");
+        text_entry.actions = Vec::new();
+        text_entry.insert_text = Some(signature.clone());
+        let built =
+            build_imported_directive(&existing, &text_entry).expect("text directive imports");
+        assert_eq!(built.insert_text, Some(signature));
+        let mut mixed = text_entry.clone();
+        mixed.actions = balanced();
+        assert!(build_imported_directive(&existing, &mixed).is_err());
+        let mut blank = text_entry;
+        blank.insert_text = Some(String::from(" \n"));
+        assert!(build_imported_directive(&existing, &blank).is_err());
     }
 }

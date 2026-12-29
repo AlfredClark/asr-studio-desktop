@@ -679,4 +679,99 @@ describe("指令页", () => {
     expect(within(dialog).queryByText("Action sequence (0)")).toBeNull();
     expect(createMock).not.toHaveBeenCalled();
   });
+
+  it("第二步切换插入文本并原样保存多行内容", async () => {
+    const user = userEvent.setup();
+    await renderReady();
+    const dialogScope = await gotoKeysStep(user);
+
+    await user.click(dialogScope.getByRole("button", { name: "Insert text" }));
+    expect(dialogScope.queryByRole("button", { name: "Hold to record" })).toBeNull();
+    const textarea = dialogScope.getByLabelText("Text to insert") as HTMLTextAreaElement;
+
+    // 纯空白拦截并停留第二步
+    await user.click(dialogScope.getByRole("button", { name: "Next" }));
+    await waitFor(() => {
+      expect(dialogScope.getByText("Text to insert is required")).not.toBeNull();
+    });
+    expect(dialogScope.queryByRole("button", { name: "Save" })).toBeNull();
+
+    const multiline = "Line 1\n\nLine 2  ";
+    await fireEvent.input(textarea, { target: { value: multiline } });
+    expect(dialogScope.queryByText("Text to insert is required")).toBeNull();
+    await user.click(dialogScope.getByRole("button", { name: "Next" }));
+    await waitFor(() => {
+      expect(dialogScope.getByRole("button", { name: "Save" })).not.toBeNull();
+    });
+    expect(dialogScope.getByText("Inserted text")).not.toBeNull();
+    expect(dialogScope.queryByText("Effect preview")).toBeNull();
+    expect(screen.getByRole("dialog").querySelector("pre")?.textContent).toBe(multiline);
+    await user.click(dialogScope.getByRole("button", { name: "Save" }));
+
+    expect(createMock).toHaveBeenCalledWith(
+      expect.objectContaining({ actions: [], insertText: multiline }),
+    );
+  });
+
+  it("第二步切换操作类型保留两边草稿", async () => {
+    const user = userEvent.setup();
+    await renderReady();
+    const dialogScope = await gotoKeysStep(user);
+
+    await user.click(dialogScope.getByRole("button", { name: "Tap to toggle" }));
+    await user.click(dialogScope.getAllByRole("button", { name: "Ctrl" })[0]);
+    expect(dialogScope.getByText("1. Ctrl ↓")).not.toBeNull();
+
+    await user.click(dialogScope.getByRole("button", { name: "Insert text" }));
+    const textarea = dialogScope.getByLabelText("Text to insert") as HTMLTextAreaElement;
+    await fireEvent.input(textarea, { target: { value: "保留文本\n" } });
+
+    await user.click(dialogScope.getByRole("button", { name: "Key sequence" }));
+    expect(dialogScope.getByText("1. Ctrl ↓")).not.toBeNull();
+    await user.click(dialogScope.getByRole("button", { name: "Insert text" }));
+    expect((dialogScope.getByLabelText("Text to insert") as HTMLTextAreaElement).value).toBe(
+      "保留文本\n",
+    );
+  });
+
+  it("文本指令详情隐藏键盘演示且编辑回填多行文本", async () => {
+    const user = userEvent.setup();
+    const multiline = "第一行\n\n第二行  ";
+    directiveStateMock.value = [
+      makeDirective({
+        id: "d-3",
+        name: "签名",
+        trigger_text: "插入签名",
+        trigger_pinyin: "cha ru qian ming",
+        actions: [],
+        insert_text: multiline,
+      }),
+    ];
+    await renderReady();
+
+    const detail = within(screen.getByTestId("directive-detail"));
+    expect(detail.getByText("Insert text")).not.toBeNull();
+    expect(detail.getByText("Inserted text")).not.toBeNull();
+    expect(detail.queryByText("Effect preview")).toBeNull();
+    expect(screen.getByTestId("directive-detail").querySelector("pre")?.textContent).toBe(
+      multiline,
+    );
+
+    await user.click(detail.getByRole("button", { name: "Edit" }));
+    const dialog = await screen.findByRole("dialog");
+    const scope = within(dialog);
+    const textarea = scope.getByLabelText("Text to insert") as HTMLTextAreaElement;
+    expect(textarea.value).toBe(multiline);
+    expect(scope.getByRole("button", { name: "Key sequence" }).getAttribute("aria-pressed")).toBe(
+      "false",
+    );
+
+    await fireEvent.input(textarea, { target: { value: "新第一行\n新第二行" } });
+    await user.click(scope.getByRole("button", { name: "Save" }));
+
+    expect(updateMock).toHaveBeenCalledWith(
+      "d-3",
+      expect.objectContaining({ actions: [], insertText: "新第一行\n新第二行" }),
+    );
+  });
 });

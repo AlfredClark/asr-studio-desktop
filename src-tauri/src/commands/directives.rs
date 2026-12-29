@@ -29,6 +29,7 @@ pub fn create_directive(
     interval_ms: u32,
     tolerance: u32,
     actions: Vec<DirectiveAction>,
+    insert_text: Option<String>,
 ) -> CommandResult<Directive> {
     Ok(directives::create_directive(
         &app,
@@ -40,6 +41,7 @@ pub fn create_directive(
             interval_ms,
             tolerance,
             actions,
+            insert_text,
         },
     )?)
 }
@@ -58,6 +60,7 @@ pub fn update_directive(
     interval_ms: Option<u32>,
     tolerance: Option<u32>,
     actions: Option<Vec<DirectiveAction>>,
+    insert_text: Option<String>,
 ) -> CommandResult<Directive> {
     Ok(directives::update_directive(
         &app,
@@ -70,6 +73,7 @@ pub fn update_directive(
             interval_ms,
             tolerance,
             actions,
+            insert_text,
         },
     )?)
 }
@@ -81,7 +85,7 @@ pub fn delete_directive(app: tauri::AppHandle, id: String) -> CommandResult<()> 
     Ok(directives::delete_directive(&app, &id)?)
 }
 
-/// 回放指令的按键序列：每个事件前等待落盘间隔；调用方静默处理未命中，
+/// 回放指令：文本模式复用服务输出链路，按键模式逐事件回放；调用方静默处理未命中，
 /// 失败（未知 id / 停用 / 校验失败）走错误上报
 #[tauri::command]
 pub async fn replay_directive(app: tauri::AppHandle, id: String) -> CommandResult<ReplayReport> {

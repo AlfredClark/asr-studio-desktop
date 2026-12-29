@@ -30,11 +30,11 @@ Nine models grouped under FunASR Nano / Qwen3-ASR / SenseVoice with local size a
 
 Groups on the left (global group always on, custom groups toggleable); entries with pinyin on the right, sortable by insertion order, filterable, with batch-add and single-add. Exact-text matches win first, then weight → group order → syllable length → insertion order.
 
-### Directives (`/directives`): trigger text replays keys
+### Directives (`/directives`): trigger text replays keys or inserts text
 
 ![Directives](images/directives.png)
 
-Directive list on the left (e.g. "delete paragraph" enabled); trigger text, trigger pinyin, trigger gap, and the press/release-balanced sequence on the right, with a 104-key keyboard looping the effect preview without sending real keystrokes.
+Directive list on the left (e.g. "delete paragraph" enabled); trigger text, trigger pinyin, and operation on the right: key sequences show the trigger gap and press/release events with a 104-key preview, while text insertion shows multi-line content and delivers it through the same output channel as voice input.
 
 ## Features
 
@@ -42,7 +42,7 @@ Directive list on the left (e.g. "delete paragraph" enabled); trigger text, trig
 - **Recording & transcription**: input device selection, start/stop recording, audio file transcription, cancellation and timeout settlement.
 - **Model management**: on-demand download / cancel / verify / delete, custom model directory, on-disk usage stats.
 - **Lexicon**: group and entry management, batch enable / copy / move / delete, group import/export, pinyin suggestions, quick-add from selected text.
-- **Directives**: replay a key sequence (press/release balance-checked) when trigger text matches; 104-key recording keyboard (hold-to-record / tap-to-toggle), stepped editor, drag-to-reorder and effect preview; keys unsupported on the current platform cannot be recorded and are rejected before replay.
+- **Directives**: replay a key sequence (press/release balance-checked) or insert multi-line text (through the shared output channel) when trigger text matches; 104-key recording keyboard (hold-to-record / tap-to-toggle), stepped editor, drag-to-reorder and effect preview; keys unsupported on the current platform cannot be recorded and are rejected before replay.
 - **Result output**: IME injection / clipboard / simulated-paste channels switched by config with automatic fallback; a focus pre-check writes straight to the clipboard when no editable focus exists.
   - Note: the IME injection channel is verified on Windows; on Linux KDE Plasma Wayland (KWin 6.8+, libei 1.6+) it injects text through KWin EIS `ei_text`, and falls back to the clipboard on other Linux Wayland environments.
   - Note: on Windows, a service hotkey using only Alt+[letter] may fail to output via IME injection due to a Windows limitation; prefer Ctrl / Shift combinations or switch output channels.
@@ -83,7 +83,7 @@ After editing `messages/` copy, always run `pnpm i18n:compile`, otherwise the bu
 | `/service`    | Speech service: start/stop the service, recording and transcription                             |
 | `/models`     | Models: download, verify, delete, custom directory                                              |
 | `/lexicon`    | Lexicon: group and entry management, batch ops, import/export                                   |
-| `/directives` | Directives: trigger text and key-sequence management, replay                                    |
+| `/directives` | Directives: trigger text, key sequence or text insertion management and replay                  |
 | `/settings`   | Settings: general, appearance, and output preferences                                           |
 | `/about`      | About: app / project / platform info, diagnostics, updates                                      |
 

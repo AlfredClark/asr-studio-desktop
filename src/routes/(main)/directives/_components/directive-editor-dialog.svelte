@@ -1,13 +1,14 @@
 <script lang="ts">
   // 指令编辑弹窗：新建与编辑双模式，`editing == null` 即新建；
   // 新建分三步走完，编辑单页展开直接保存（保存前复核逻辑共用）。
-  // 触发词 → 按键 → 确认：拼音自动建议照抄词条编辑器（防抖 + 手改锁定 + 重新生成）；
-  // 校验全部内联（字段下错误 + 平衡计），保存前复核并跳回出错步骤。
+  // 触发词 → 操作（按键序列或插入文本）→ 确认：拼音自动建议照抄词条编辑器；
+  // 校验全部内联，保存前复核并跳回出错步骤。
   import { Badge } from "#components/shadcn-svelte/badge";
   import { Button } from "#components/shadcn-svelte/button";
   import { Input } from "#components/shadcn-svelte/input";
   import { ScrollArea } from "#components/shadcn-svelte/scroll-area";
   import { Switch } from "#components/shadcn-svelte/switch";
+  import { Textarea } from "#components/shadcn-svelte/textarea";
   import XIcon from "@lucide/svelte/icons/x";
   import {
     Dialog,
@@ -39,7 +40,10 @@
   /** 弹窗开关（父组件双向绑定）与编辑目标（空即新建） */
   let { open = $bindable(false), editing }: { open: boolean; editing: Directive | null } = $props();
 
-  /** 当前步骤：新建模式 1 触发词 → 2 按键 → 3 确认；编辑模式单页展开，停用 */
+  /** 操作类型：按键序列或插入文本；切换时保留两边草稿 */
+  type OperationKind = "keys" | "text";
+
+  /** 当前步骤：新建模式 1 触发词 → 2 操作 → 3 确认；编辑模式单页展开，停用 */
   let step = $state(1);
   /** 编辑模式：三块内容单页展开直接保存，不走分步 */
   const isEditing = $derived(editing != null);
@@ -57,11 +61,13 @@
   let draftFuzzy = $state(false);
   /** 拼音容错步进值：仅开关开时有效，非法回落 1 */
   let draftTolerance = $state("1");
+  let draftOperation = $state<OperationKind>("keys");
   let draftActions = $state<DirectiveAction[]>([]);
+  let draftInsertText = $state("");
   let saving = $state(false);
 
   /** 内联校验错误：下一步/保存时设置，编辑对应字段即清除 */
-  let errors = $state<{ name?: string; trigger?: string; balance?: string }>({});
+  let errors = $state<{ name?: string; trigger?: string; balance?: string; text?: string }>({});
 
   $effect(() => {
     if (open) {
@@ -75,7 +81,9 @@
       const savedTolerance = editing?.tolerance ?? 0;
       draftFuzzy = savedTolerance > 0;
       draftTolerance = String(savedTolerance > 0 ? savedTolerance : 1);
+      draftOperation = editing?.insert_text != null ? "text" : "keys";
       draftActions = editing != null ? [...editing.actions] : [];
+      draftInsertText = editing?.insert_text ?? "";
       saving = false;
       step = 1;
       recordMode = "hold";
@@ -205,8 +213,20 @@
     return next.name == null && next.trigger == null;
   }
 
-  /** 第二步校验：非空 + 收尾平衡，失败留内联错误 */
-  function validateActions(): boolean {
+  /** 切换操作类型：不丢弃另一种类型的草稿，仅清除当前操作错误 */
+  function handleSelectOperation(kind: OperationKind): void {
+    if (draftOperation === kind) return;
+    draftOperation = kind;
+    errors = { ...errors, balance: undefined, text: undefined };
+  }
+
+  /** 第二步校验：按键序列按非空 + 平衡；插入文本按去空白后非空 */
+  function validateOperation(): boolean {
+    if (draftOperation === "text") {
+      const text = draftInsertText.trim() === "" ? m.directives_insert_text_required() : undefined;
+      errors = { ...errors, text };
+      return text == null;
+    }
     let balance: string | undefined;
     if (draftActions.length === 0) {
       balance = m.directives_actions_required();
@@ -232,8 +252,8 @@
       }
       return;
     }
-    if (step === 2 && validateActions()) {
-      errors = { ...errors, balance: undefined };
+    if (step === 2 && validateOperation()) {
+      errors = { ...errors, balance: undefined, text: undefined };
       step = 3;
     }
   }
@@ -247,11 +267,12 @@
         step = 1;
         return;
       }
-      if (!validateActions()) {
+      if (!validateOperation()) {
         step = 2;
         return;
       }
       const pinyin = await resolvePinyin();
+      const actions = draftOperation === "keys" ? draftActions : [];
       const ok =
         editing == null
           ? await createDirective({
@@ -261,7 +282,8 @@
               enabled: draftEnabled,
               intervalMs: parseIntervalMs(),
               tolerance: parseTolerance(),
-              actions: draftActions,
+              actions,
+              insertText: draftOperation === "text" ? draftInsertText : undefined,
             })
           : await updateDirective(editing.id, {
               name: draftName.trim(),
@@ -270,7 +292,9 @@
               enabled: draftEnabled,
               intervalMs: parseIntervalMs(),
               tolerance: parseTolerance(),
-              actions: draftActions,
+              actions,
+              // 编辑保存总是携带操作载荷：空串清除文本，回到按键模式
+              insertText: draftOperation === "text" ? draftInsertText : "",
             });
       if (ok) open = false;
     } finally {
@@ -283,7 +307,7 @@
     step === 1
       ? m.directives_step_trigger()
       : step === 2
-        ? m.directives_step_keys()
+        ? m.directives_step_operation()
         : m.directives_step_review(),
   );
 </script>
@@ -314,7 +338,7 @@
           aria-current={step === 2 ? "step" : undefined}
           class={step === 2 ? "font-medium text-foreground" : "text-muted-foreground"}
         >
-          2. {m.directives_step_keys()}
+          2. {m.directives_step_operation()}
         </li>
         <li aria-hidden="true" class="text-muted-foreground">·</li>
         <li
@@ -325,7 +349,7 @@
         </li>
       </ol>
     {/if}
-    <ScrollArea class="min-h-0 flex-1">
+    <ScrollArea class="min-h-0 flex-1 overflow-hidden">
       <div class={isEditing ? "flex flex-col gap-6 pr-1" : "pr-1"}>
         {#if isEditing || step === 1}
           <div class="flex flex-col gap-3">
@@ -392,6 +416,7 @@
                     oninput={(event) => (draftInterval = event.currentTarget.value)}
                     class="min-w-0 flex-1"
                     aria-label={m.directives_interval()}
+                    disabled={draftOperation === "text"}
                   />
                   <label class="flex shrink-0 items-center gap-2 text-sm">
                     <span class="font-medium">{m.directives_enabled_label()}</span>
@@ -430,86 +455,139 @@
           </div>
         {/if}
         {#if isEditing || step === 2}
-          <div class="flex flex-col gap-1.5">
-            <div class="flex items-center justify-between gap-2">
-              <span class="min-w-0 flex-1 truncate text-sm font-medium">
-                {m.directives_actions()} ({draftActions.length}){#if unclosed.length > 0}<span
-                    class="font-normal text-muted-foreground"
-                  >
-                    · {m.directives_holding()}：{unclosed.map((key) => keyLabel(key)).join(", ")}
-                  </span>{/if}{#if errors.balance != null}<span
-                    class="font-normal text-destructive"
-                  >
-                    · {errors.balance}
-                  </span>{/if}
-              </span>
-              <div class="flex items-center gap-2">
-                {#if unclosed.length > 0}
-                  <Button variant="outline" size="sm" onclick={handleAutoClose}>
-                    {m.directives_auto_close()}
-                  </Button>
-                {/if}
+          <div class="flex flex-col gap-3">
+            <div class="flex flex-wrap items-center gap-2">
+              <div
+                class="flex shrink-0 items-center gap-1"
+                role="group"
+                aria-label={m.directives_operation_type()}
+              >
                 <Button
-                  variant="ghost"
+                  variant={draftOperation === "keys" ? "default" : "outline"}
                   size="sm"
-                  onclick={() => (draftActions = [])}
-                  disabled={draftActions.length === 0}
+                  aria-pressed={draftOperation === "keys"}
+                  onclick={() => handleSelectOperation("keys")}
                 >
-                  {m.directives_clear_actions()}
+                  {m.directives_operation_keys()}
+                </Button>
+                <Button
+                  variant={draftOperation === "text" ? "default" : "outline"}
+                  size="sm"
+                  aria-pressed={draftOperation === "text"}
+                  onclick={() => handleSelectOperation("text")}
+                >
+                  {m.directives_operation_text()}
                 </Button>
               </div>
-            </div>
-            {#if draftActions.length === 0}
-              <p class="text-sm text-muted-foreground">{m.directives_actions_empty()}</p>
-            {:else}
-              <div class="flex flex-wrap items-center gap-1.5">
-                {#each draftActions as action, index (index)}
-                  <span class="inline-flex items-center">
-                    <Badge
-                      variant={action.direction === "press" ? "default" : "secondary"}
-                      class="h-7"
+              {#if draftOperation === "keys"}
+                <span class="min-w-0 flex-1 text-sm font-medium">
+                  {m.directives_actions()} ({draftActions.length}){#if unclosed.length > 0}<span
+                      class="font-normal text-muted-foreground"
                     >
-                      {index + 1}. {keyLabel(action.key)}
-                      {action.direction === "press" ? "↓" : "↑"}
-                    </Badge>
-                    <Button
-                      variant="ghost"
-                      size="icon-xs"
-                      onclick={() => removeAction(index)}
-                      aria-label={m.directives_remove_action()}
-                      title={m.directives_remove_action()}
+                      · {m.directives_holding()}：{unclosed.map((key) => keyLabel(key)).join(", ")}
+                    </span>{/if}{#if errors.balance != null}<span
+                      class="font-normal text-destructive"
                     >
-                      <XIcon />
+                      · {errors.balance}
+                    </span>{/if}
+                </span>
+                <div class="flex shrink-0 items-center gap-2">
+                  {#if unclosed.length > 0}
+                    <Button variant="outline" size="sm" onclick={handleAutoClose}>
+                      {m.directives_auto_close()}
                     </Button>
-                  </span>
-                {/each}
+                  {/if}
+                  <div
+                    class="flex items-center gap-1"
+                    role="group"
+                    aria-label={m.directives_actions()}
+                  >
+                    <Button
+                      variant={recordMode === "hold" ? "default" : "outline"}
+                      size="sm"
+                      onclick={() => (recordMode = "hold")}
+                    >
+                      {m.directives_record_hold()}
+                    </Button>
+                    <Button
+                      variant={recordMode === "toggle" ? "default" : "outline"}
+                      size="sm"
+                      onclick={() => (recordMode = "toggle")}
+                    >
+                      {m.directives_record_toggle()}
+                    </Button>
+                  </div>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onclick={() => (draftActions = [])}
+                    disabled={draftActions.length === 0}
+                  >
+                    {m.directives_clear_actions()}
+                  </Button>
+                </div>
+              {/if}
+            </div>
+            {#if draftOperation === "keys"}
+              <div class="flex flex-col gap-1.5">
+                {#if draftActions.length === 0}
+                  <p class="text-sm text-muted-foreground">{m.directives_actions_empty()}</p>
+                {:else}
+                  <div class="flex flex-wrap items-center gap-1.5">
+                    {#each draftActions as action, index (index)}
+                      <span class="inline-flex items-center">
+                        <Badge
+                          variant={action.direction === "press" ? "default" : "secondary"}
+                          class="h-7"
+                        >
+                          {index + 1}. {keyLabel(action.key)}
+                          {action.direction === "press" ? "↓" : "↑"}
+                        </Badge>
+                        <Button
+                          variant="ghost"
+                          size="icon-xs"
+                          onclick={() => removeAction(index)}
+                          aria-label={m.directives_remove_action()}
+                          title={m.directives_remove_action()}
+                        >
+                          <XIcon />
+                        </Button>
+                      </span>
+                    {/each}
+                  </div>
+                {/if}
+                <div class="w-full overflow-x-auto overflow-y-hidden">
+                  <KeyboardRecorder
+                    actions={draftActions}
+                    mode={recordMode}
+                    onPress={handleKeyPress}
+                    onRelease={handleKeyRelease}
+                    onToggle={handleKeyToggle}
+                  />
+                </div>
+              </div>
+            {:else}
+              <div class="flex flex-col gap-1.5">
+                <label class="flex flex-col gap-1 text-sm">
+                  <span class="font-medium">{m.directives_insert_text()}</span>
+                  <Textarea
+                    value={draftInsertText}
+                    oninput={(event) => {
+                      draftInsertText = event.currentTarget.value;
+                      errors = { ...errors, text: undefined };
+                    }}
+                    rows={10}
+                    class="min-h-56 font-mono"
+                    aria-label={m.directives_insert_text()}
+                    aria-invalid={errors.text != null}
+                  />
+                  {#if errors.text != null}
+                    <span class="text-xs text-destructive">{errors.text}</span>
+                  {/if}
+                </label>
+                <p class="text-xs text-muted-foreground">{m.directives_insert_text_hint()}</p>
               </div>
             {/if}
-            <div class="flex items-center gap-1" role="group" aria-label={m.directives_actions()}>
-              <Button
-                variant={recordMode === "hold" ? "default" : "outline"}
-                size="sm"
-                onclick={() => (recordMode = "hold")}
-              >
-                {m.directives_record_hold()}
-              </Button>
-              <Button
-                variant={recordMode === "toggle" ? "default" : "outline"}
-                size="sm"
-                onclick={() => (recordMode = "toggle")}
-              >
-                {m.directives_record_toggle()}
-              </Button>
-            </div>
-            <ScrollArea orientation="horizontal" class="w-full">
-              <KeyboardRecorder
-                actions={draftActions}
-                mode={recordMode}
-                onPress={handleKeyPress}
-                onRelease={handleKeyRelease}
-                onToggle={handleKeyToggle}
-              />
-            </ScrollArea>
           </div>
         {/if}
         {#if !isEditing && step === 3}
@@ -524,39 +602,57 @@
                 <dd class="min-w-0 flex-1 truncate">{draftTrigger.trim()}</dd>
               </div>
               <div class="flex min-w-0 gap-2">
-                <dt class="shrink-0 font-medium">{m.directives_interval_label()}</dt>
-                <dd class="shrink-0 tabular-nums">{parseIntervalMs()} ms</dd>
-              </div>
-              <div class="flex min-w-0 gap-2">
                 <dt class="shrink-0 font-medium">{m.directives_trigger_pinyin_label()}</dt>
                 <dd class="min-w-0 flex-1 truncate text-muted-foreground">{draftPinyin}</dd>
               </div>
-            </dl>
-            <div class="flex flex-col gap-1.5">
-              <p class="text-sm font-medium">
-                {m.directives_actions()} ({draftActions.length})
-              </p>
-              <div class="flex flex-wrap gap-1.5">
-                {#each draftActions as action, index (index)}
-                  <Badge
-                    variant={action.direction === "press" ? "default" : "secondary"}
-                    class="h-7"
-                  >
-                    {index + 1}. {keyLabel(action.key)}
-                    {action.direction === "press" ? "↓" : "↑"}
-                  </Badge>
-                {/each}
+              <div class="flex min-w-0 gap-2">
+                <dt class="shrink-0 font-medium">{m.directives_operation_type()}</dt>
+                <dd class="min-w-0 flex-1 truncate">
+                  {draftOperation === "text"
+                    ? m.directives_operation_text()
+                    : m.directives_operation_keys()}
+                </dd>
               </div>
-            </div>
-            <div class="flex flex-col gap-1.5">
-              <p class="text-sm font-medium">{m.directives_demo_title()}</p>
-              <DirectiveDemo actions={draftActions} intervalMs={parseIntervalMs()} />
-            </div>
+              {#if draftOperation === "keys"}
+                <div class="flex min-w-0 gap-2">
+                  <dt class="shrink-0 font-medium">{m.directives_interval_label()}</dt>
+                  <dd class="shrink-0 tabular-nums">{parseIntervalMs()} ms</dd>
+                </div>
+              {/if}
+            </dl>
+            {#if draftOperation === "text"}
+              <div class="flex flex-col gap-1.5">
+                <p class="text-sm font-medium">{m.directives_text_preview()}</p>
+                <pre
+                  class="max-h-64 overflow-auto rounded-md border bg-muted/40 p-3 font-mono text-sm break-words whitespace-pre-wrap">{draftInsertText}</pre>
+              </div>
+            {:else}
+              <div class="flex flex-col gap-1.5">
+                <p class="text-sm font-medium">
+                  {m.directives_actions()} ({draftActions.length})
+                </p>
+                <div class="flex flex-wrap gap-1.5">
+                  {#each draftActions as action, index (index)}
+                    <Badge
+                      variant={action.direction === "press" ? "default" : "secondary"}
+                      class="h-7"
+                    >
+                      {index + 1}. {keyLabel(action.key)}
+                      {action.direction === "press" ? "↓" : "↑"}
+                    </Badge>
+                  {/each}
+                </div>
+              </div>
+              <div class="flex flex-col gap-1.5">
+                <p class="text-sm font-medium">{m.directives_demo_title()}</p>
+                <DirectiveDemo actions={draftActions} intervalMs={parseIntervalMs()} />
+              </div>
+            {/if}
           </div>
         {/if}
       </div>
     </ScrollArea>
-    <DialogFooter class="shrink-0">
+    <DialogFooter class="relative z-10 shrink-0 bg-popover">
       <Button variant="outline" onclick={() => (open = false)}>
         {m.directives_cancel()}
       </Button>

@@ -688,6 +688,8 @@ export async function handleDirectiveTrigger(): Promise<void> {
         toast.error(m.directives_replay_failed());
         reportCommandFailure("[service] directive replay failed", replayed.error);
       } else {
+        // 文本指令与服务共用输出链路：降级到剪贴板时给出同口径提示
+        if (replayed.data.output != null) warnOutputFallback(replayed.data.output);
         await commands.notifyDirectiveExecuted(matched.name).failed((failure) => {
           reportCommandFailure("[service] directive notice failed", failure);
         });
@@ -837,12 +839,15 @@ async function outputResult(text: string): Promise<OutputReport | null> {
     reportCommandFailure("[service] output failed", delivered.error);
     return null;
   }
-  if (delivered.data.fallback) {
-    if (delivered.data.reason === "no_editable_focus") {
-      toast.warning(m.service_output_no_focus());
-    } else {
-      toast.warning(m.service_output_fallback());
-    }
-  }
+  if (delivered.data.fallback) warnOutputFallback(delivered.data);
   return delivered.data;
+}
+
+/** 输出降级提示：普通语音投递与文本指令共用同一口径 */
+function warnOutputFallback(report: OutputReport): void {
+  if (report.reason === "no_editable_focus") {
+    toast.warning(m.service_output_no_focus());
+  } else {
+    toast.warning(m.service_output_fallback());
+  }
 }

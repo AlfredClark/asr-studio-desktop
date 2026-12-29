@@ -12,8 +12,8 @@ use tauri_plugin_store::StoreExt;
 pub const DIRECTIVES_FILE: &str = "directives.json";
 /// 指令文件内的唯一数据键
 const KEY_DATA: &str = "data";
-/// 指令结构版本：首版为 `1`，容错指数引入后为 `2`
-pub const DIRECTIVES_SCHEMA_VERSION: u32 = 2;
+/// 指令结构版本：首版为 `1`，容错指数引入后为 `2`，插入文本引入后为 `3`
+pub const DIRECTIVES_SCHEMA_VERSION: u32 = 3;
 /// 触发间隔上下界：毫秒，落盘时钳制，触发回放时逐事件等待
 pub const INTERVAL_MS_MIN: u32 = 0;
 /// 触发间隔上下界：毫秒，落盘时钳制，触发回放时逐事件等待
@@ -42,7 +42,7 @@ pub struct DirectiveAction {
     pub direction: ActionDirection,
 }
 
-/// 指令：触发文本命中后回放整套按键事件
+/// 指令：触发文本命中后回放整套按键事件，或插入指定文本（二选一）
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct Directive {
     /// 指令 id
@@ -60,8 +60,11 @@ pub struct Directive {
     /// 拼音容错：允许的最大音节编辑距离；0 为关闭
     #[serde(default)]
     pub tolerance: u32,
-    /// 按键事件序列：收尾必须平衡（无残留按下）
+    /// 按键事件序列：收尾必须平衡（无残留按下）；文本模式必须为空
     pub actions: Vec<DirectiveAction>,
+    /// 插入文本：`None` 为按键模式；`Some` 为文本模式，按键序列必须为空且保留原始空白
+    #[serde(default)]
+    pub insert_text: Option<String>,
 }
 
 /// 指令存量：版本号 + 指令列表（数组顺序即展示与回放顺序）
@@ -188,6 +191,7 @@ mod tests {
             interval_ms: 0,
             tolerance: 0,
             actions: Vec::new(),
+            insert_text: None,
         }]);
         assert_ne!(first, second);
     }

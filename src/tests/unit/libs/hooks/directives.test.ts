@@ -117,8 +117,42 @@ describe("指令 hook", () => {
         actions,
       }),
     ).toBe(true);
-    expect(mocked.createDirective).toHaveBeenCalledWith("复制", "复制", null, true, 50, 1, actions);
+    expect(mocked.createDirective).toHaveBeenCalledWith(
+      "复制",
+      "复制",
+      null,
+      true,
+      50,
+      1,
+      actions,
+      null,
+    );
     expect(mocked.listDirectives).toHaveBeenCalled();
+  });
+
+  it("新建文本指令透传多行文本", async () => {
+    const insertText = "第一行\n第二行\n";
+    expect(
+      await createDirective({
+        name: "签名",
+        triggerText: "插入签名",
+        enabled: true,
+        intervalMs: 50,
+        tolerance: 0,
+        actions: [],
+        insertText,
+      }),
+    ).toBe(true);
+    expect(mocked.createDirective).toHaveBeenCalledWith(
+      "签名",
+      "插入签名",
+      null,
+      true,
+      50,
+      0,
+      [],
+      insertText,
+    );
   });
 
   it("新建失败时返回假且不刷新", async () => {
@@ -150,6 +184,34 @@ describe("指令 hook", () => {
       null,
       null,
       null,
+      null,
+    );
+  });
+
+  it("更新文本指令透传清除哨兵与非空文本", async () => {
+    expect(await updateDirective("d-1", { actions: [], insertText: "" })).toBe(true);
+    expect(mocked.updateDirective).toHaveBeenLastCalledWith(
+      "d-1",
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      [],
+      "",
+    );
+    expect(await updateDirective("d-1", { actions: [], insertText: "第一行\n第二行" })).toBe(true);
+    expect(mocked.updateDirective).toHaveBeenLastCalledWith(
+      "d-1",
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      [],
+      "第一行\n第二行",
     );
   });
 
@@ -165,6 +227,7 @@ describe("指令 hook", () => {
       null,
       null,
       false,
+      null,
       null,
       null,
       null,

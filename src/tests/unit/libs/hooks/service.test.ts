@@ -209,7 +209,7 @@ beforeEach(() => {
     }) as never,
   );
   mocked.replayDirective.mockReturnValue(
-    fakeCommand({ status: "ok", data: { executed: 4 } }) as never,
+    fakeCommand({ status: "ok", data: { executed: 4, output: null } }) as never,
   );
   mocked.notifyDirectiveExecuted.mockReturnValue(
     fakeCommand({ status: "ok", data: null }) as never,
@@ -893,6 +893,25 @@ describe("指令触发", () => {
 
     expect(mockedToast.error).toHaveBeenCalledWith(m.service_recognize_failed());
     expect(mocked.replayDirective).not.toHaveBeenCalled();
+  });
+
+  it("文本指令输出降级时沿用服务提示", async () => {
+    runningRecording();
+    findDirectiveByPinyinMock.mockReturnValue({ id: "d-1", name: "插入签名" } as Directive);
+    mocked.replayDirective.mockReturnValue(
+      fakeCommand({
+        status: "ok",
+        data: {
+          executed: 0,
+          output: { via: "clipboard", fallback: true, reason: "no_editable_focus" },
+        },
+      }) as never,
+    );
+
+    await handleDirectiveTrigger();
+
+    expect(mockedToast.warning).toHaveBeenCalledWith(m.service_output_no_focus());
+    expect(mocked.notifyDirectiveExecuted).toHaveBeenCalledWith("插入签名");
   });
 
   it("回放失败时提示", async () => {
